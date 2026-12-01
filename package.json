@@ -4,6 +4,7 @@
   "sideEffects": false,
   "type": "module",
   "scripts": {
+    "package:extension": "node scripts/package-extension.mjs",
     "cart:runner": "node scripts/cart-runner/server.mjs",
     "dev": "vite dev",
     "build": "vite build",

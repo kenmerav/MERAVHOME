@@ -253,8 +253,10 @@ async function sendImageToStudio(info, tab, overrides = {}) {
     (destination === "room_design" && (body.roomId !== roomId || body.requiredItemKey !== requiredItemKey))) {
     throw new Error("Studio did not confirm the selected destination. Check the project's design board before sending again, then reload the MERAV extension and choose the room and product type again.");
   }
-  if (destination === "room_design" && body.nextItemId) {
-    const itemByRoom = { ...(settings.itemByRoom || {}), [roomId]: body.nextItemId };
+  if (destination === "room_design") {
+    // Keep the destination the user explicitly chose. Advancing to the next empty
+    // item can put this same product in the wrong slot when the popup is reopened.
+    const itemByRoom = { ...(settings.itemByRoom || {}), [roomId]: requiredItemKey };
     await chrome.storage.sync.set({ itemByRoom });
   }
   if (destination === "room_design") await chrome.storage.session.remove("roomReviewContext");

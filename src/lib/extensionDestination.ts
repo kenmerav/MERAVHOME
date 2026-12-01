@@ -1,3 +1,12 @@
+import { inferMaterialCategory } from "./roomTemplates";
+
+export function extensionMaterialCategory(itemLabel: string, productLabel: string, productUrl: string) {
+  const selectedCategory = inferMaterialCategory(itemLabel);
+  return itemLabel && selectedCategory !== "Other"
+    ? selectedCategory
+    : inferMaterialCategory(productLabel, productUrl);
+}
+
 export function extensionImportDestination(
   input: {
     destination?: unknown;

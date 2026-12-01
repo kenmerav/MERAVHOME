@@ -20,6 +20,7 @@
       main {
         padding: 18px;
       }
+      [hidden] { display: none !important; }
       h1 {
         margin: 0 0 6px;
         font-family: Georgia, "Times New Roman", serif;
@@ -95,14 +96,9 @@
         background: #f7f5ef;
         padding-bottom: 8px;
       }
+      .send-actions button { margin-top: 10px; }
       .destination-fields {
         margin-top: 12px;
-        padding: 12px;
-        border: 1px solid #ded9cd;
-        background: rgba(255, 255, 255, 0.62);
-      }
-      .destination-fields label:first-child {
-        margin-top: 0;
       }
       .destination-note {
         margin: 7px 0 0;
@@ -120,6 +116,17 @@
       .selection-review {
         margin-top: 12px;
       }
+      .disclosure {
+        margin-top: 14px;
+        border-top: 1px solid #ded9cd;
+        padding-top: 12px;
+      }
+      .disclosure > summary {
+        cursor: pointer;
+        color: #675f55;
+        font-size: 12px;
+      }
+      .optional { color: #8b8378; font-size: 11px; }
       .selection-review details {
         margin: 10px 0;
         border: 1px solid #ded9cd;
@@ -127,9 +134,14 @@
       }
       .selection-review summary { cursor: pointer; font-size: 13px; }
       .selection-review .row label { margin-top: 10px; }
-      .review-source { display: flex; align-items: center; gap: 10px; margin: 8px 0; }
-      .review-source img { width: 56px; height: 56px; object-fit: contain; background: white; }
-      .review-source a { color: #1f4e5f; overflow-wrap: anywhere; }
+      .product-preview { padding: 12px; border: 1px solid #ded9cd; background: white; }
+      .review-source { display: flex; align-items: center; gap: 12px; }
+      .review-source img { width: 64px; height: 64px; flex-shrink: 0; object-fit: contain; }
+      .review-source strong { display: block; font-size: 13px; line-height: 1.4; }
+      .review-source .variant { margin-top: 4px; color: #675f55; font-size: 11px; line-height: 1.4; }
+      .review-source a { display: block; margin-top: 4px; color: #675f55; font-size: 11px; overflow-wrap: anywhere; }
+      .product-preview button { margin-top: 8px; font-size: 11px; }
+      .product-preview .error { margin-top: 8px; }
       .review-check { text-transform: none; letter-spacing: 0; font-size: 12px; }
       .review-check input { width: auto; margin: 0 5px 0 0; }
       .add-product-type {
@@ -151,8 +163,7 @@
         padding: 8px;
       }
       .status {
-        min-height: 18px;
-        margin-top: 12px;
+        margin-top: 8px;
         color: #1f4e5f;
         font-size: 12px;
         line-height: 1.35;
@@ -244,7 +255,19 @@
   <body>
     <main>
       <h1>Send to Studio</h1>
-      <p>Choose a room selection or a board page to place this product.</p>
+      <p>Choose where this product belongs.</p>
+      <section class="product-preview" aria-label="Current product" aria-live="polite">
+        <div class="review-source">
+          <img id="reviewImage" alt="Captured product" hidden />
+          <div>
+            <strong id="previewName">Reading this product…</strong>
+            <div id="previewVariant" class="variant" hidden></div>
+            <a id="reviewSource" target="_blank" rel="noopener noreferrer" hidden></a>
+          </div>
+        </div>
+        <p id="reviewCaptureWarning" class="destination-note" hidden></p>
+        <button id="rereadProduct" class="tertiary" type="button">Read page again</button>
+      </section>
       <div id="connection" class="connection">
         <p>Connect this extension to your MERAV Studio login before sending products.</p>
         <button id="connect" class="connect">Connect to Studio</button>
@@ -255,12 +278,6 @@
           <option value="">Loading projects...</option>
         </select>
       </label>
-      <label>
-        Send To
-        <select id="destinationSelect">
-          <option value="design_board">Design Board Direct</option>
-        </select>
-      </label>
       <section id="roomDesignFields" class="destination-fields" hidden>
         <label>
           Room
@@ -269,7 +286,7 @@
           </select>
         </label>
         <label>
-          Product Type
+          Item
           <select id="requiredItemSelect">
             <option value="">Choose a room first</option>
           </select>
@@ -279,13 +296,14 @@
           <p id="savedRoomProduct"></p>
           <p>Saving here replaces this selection. To keep both, add a room item.</p>
         </div>
+        <p id="itemBlockedNotice" class="destination-note error" role="status" hidden></p>
         <button id="showAddProductType" class="tertiary" type="button" data-preview-enabled>
           + Add room item
         </button>
         <div id="addProductTypeFields" class="add-product-type" hidden>
           <p class="destination-note">Adds an item to this project and room only.</p>
           <label>
-            New Product Type
+            New item
             <input
               id="newProductTypeInput"
               type="text"
@@ -295,27 +313,24 @@
             />
           </label>
           <div class="compact-actions">
-            <button id="saveProductType" type="button" data-preview-enabled>Add Type</button>
+            <button id="saveProductType" type="button" data-preview-enabled>Add Item</button>
             <button id="cancelProductType" class="secondary" type="button" data-preview-enabled>
               Cancel
             </button>
           </div>
         </div>
-        <section id="selectionReview" class="selection-review" hidden aria-label="Selection review">
-          <div class="review-source">
-            <img id="reviewImage" alt="Captured product" />
-            <a id="reviewSource" target="_blank" rel="noopener noreferrer">Open product page</a>
-          </div>
-          <p id="reviewCaptureWarning" class="destination-note" hidden></p>
+        <details id="selectionDetails" class="disclosure" hidden>
+          <summary>Product details <span class="optional">· optional</span></summary>
+          <section id="selectionReview" class="selection-review" hidden aria-label="Selection review">
           <label>
             Install location / drawing reference
             <input id="reviewLocation" maxlength="500" placeholder="If applicable beyond the room and product type" />
           </label>
-          <details open>
+          <details>
             <summary>Product and variant</summary>
             <div id="productReviewFields" class="row"></div>
           </details>
-          <details open>
+          <details>
             <summary>Quantity and purchasing</summary>
             <div class="row">
               <label>Quantity <input id="quantityInput" type="text" placeholder="Number or TBD" /></label>
@@ -331,7 +346,7 @@
               <option value="Other material">Other material</option>
             </select>
           </label>
-          <details id="tileReview" open hidden>
+          <details id="tileReview" hidden>
             <summary>Tile installation</summary>
             <div id="tileReviewFields" class="row"></div>
           </details>
@@ -339,9 +354,9 @@
             <input id="selectionConfirmed" type="checkbox" />
             I verified the variant, price and project details against their sources.
           </label>
-          <p class="destination-note">Selections with open details are saved for review in Studio.</p>
-          <button id="rereadProduct" class="tertiary" type="button">Read product page again</button>
-        </section>
+          <p class="destination-note">Unverified details stay marked for review in Studio.</p>
+          </section>
+        </details>
       </section>
       <section id="boardFields" class="destination-fields">
         <label>
@@ -354,16 +369,26 @@
           Places the product on the selected page.
         </p>
       </section>
-      <div class="row send-actions">
-        <button id="send">Send Current Product</button>
-        <button id="options" class="secondary">Settings</button>
+      <div class="send-actions">
+        <button id="send" disabled>Choose a project</button>
+        <p id="saveNote" class="destination-note" hidden>Save now. Finish any missing details in Studio.</p>
       </div>
-      <button id="openRoom" class="secondary" hidden>Open Room in Studio</button>
+      <button id="openRoom" class="secondary" hidden>Open in Studio</button>
       <div id="progress" class="progress" hidden>
         <div id="progressBar" class="progress-bar"></div>
       </div>
       <div id="status" class="status" role="status"></div>
-      <section class="pricing">
+      <button id="saveAnother" class="tertiary" type="button" hidden>Save this product elsewhere</button>
+      <details id="advancedOptions" class="disclosure">
+        <summary>More options</summary>
+        <label>
+          Save to
+          <select id="destinationSelect">
+            <option value="design_board">Design Board Direct</option>
+          </select>
+        </label>
+        <button id="options" class="secondary">Connection settings</button>
+        <section class="pricing">
         <h2>Product Pricing</h2>
         <div class="price-actions">
           <button id="fillMissing" class="secondary">Fill Missing Prices</button>
@@ -373,7 +398,8 @@
         <div id="queueSummary" class="queue-summary"></div>
         <div id="priceReview" class="price-review"></div>
         <button id="approveChanges" hidden>Apply Selected Price Changes</button>
-      </section>
+        </section>
+      </details>
     </main>
     <script src="quantity.js"></script>
     <script src="selection-review.js"></script>

@@ -2,12 +2,12 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import type { Json } from "@/integrations/supabase/types";
-import { inferMaterialCategory, toProductCategory } from "@/lib/roomTemplates";
+import { toProductCategory } from "@/lib/roomTemplates";
 import { normalizeMoneyInput } from "@/lib/money";
 import { parseRoomDesignQuantity } from "@/lib/roomDesignQuantity";
 import { extensionOrderEstimate, parseExtensionSelectionReview } from "@/lib/extensionSelectionReview";
 import { extensionRoomWorkflow, extensionSelectionRevision } from "@/lib/extensionSelectionRevision.server";
-import { extensionImportDestination } from "@/lib/extensionDestination";
+import { extensionImportDestination, extensionMaterialCategory } from "@/lib/extensionDestination";
 import { normalizeExtensionBoardState, type ExtensionBoardState } from "@/lib/extensionBoardState";
 import {
   extensionBoardDirectSelection,
@@ -20,6 +20,11 @@ import {
   roomDesignBoardElementId,
   roomDesignRoomNamesMatch,
 } from "@/lib/roomDesignWorkflow";
+import {
+  LegacyExtensionSelectionConflict,
+  placeLegacyExtensionSelection,
+  verifyLegacyExtensionItem,
+} from "@/lib/extensionLegacyRoomImport.server";
 
 const PRODUCT_IMAGE_BUCKET = "product-images";
 const BACKGROUND_REMOVED_BUCKET = "background-removed-images";
@@ -515,6 +520,7 @@ export const Route = createFileRoute("/api/extension/import-product")({
             return json({ error: "Choose a product type before adding the product." }, 400);
 
           let linkedRoom: Room | undefined;
+          let legacyRoom: Room | undefined;
           let rooms: Room[] = [];
           let linkedBoardPageId: string | undefined;
           if (enrollment) {
@@ -525,6 +531,8 @@ export const Route = createFileRoute("/api/extension/import-product")({
                 supabaseAdmin.from("rooms").select("id,name").eq("project_id", projectId),
               ]);
             if (flagError || roomsError) throw flagError || roomsError;
+            if (destination === "room_design" && (featureFlag as any)?.enabled !== true)
+              return json({ error: "Room selections are temporarily disabled for this project." }, 403);
             if ((featureFlag as any)?.enabled === true) {
               rooms = projectRooms ?? [];
               if (destination === "room_design") {
@@ -543,23 +551,37 @@ export const Route = createFileRoute("/api/extension/import-product")({
                 linkedBoardPageId = page.id;
               }
             }
+          } else if (destination === "room_design") {
+            const { data: projectRooms, error: roomsError } = await supabaseAdmin
+              .from("rooms").select("id,name").eq("project_id", projectId);
+            if (roomsError) throw roomsError;
+            rooms = projectRooms ?? [];
+            legacyRoom = rooms.find((room) => room.id === roomId);
+            if (!legacyRoom) return json({ error: "That room does not belong to the selected project." }, 400);
+            if (!roomDesignRoomNamesMatch(roomName, legacyRoom.name))
+              return json({ error: "The room changed. Reopen the extension and select the room again." }, 409);
           }
-          if (destination === "room_design" && !linkedRoom)
+          if (destination === "room_design" && !linkedRoom && !legacyRoom)
             return json({ error: "This project is not using the new Room Design process." }, 400);
 
           let review: ReturnType<typeof parseExtensionSelectionReview> | undefined;
           let itemRevision: string | undefined;
-          if (destination === "room_design" && payload.review !== undefined) {
+          let selectedItemLabel = "";
+          if (destination === "room_design" && (payload.review !== undefined || legacyRoom)) {
             itemRevision = cleanText(payload.itemRevision);
             if (!/^[a-f\d]{64}$/.test(itemRevision))
               return json({ error: "Reload the room before reviewing this selection." }, 400);
             try {
-              review = parseExtensionSelectionReview(payload.review, quantity);
+              if (payload.review !== undefined) review = parseExtensionSelectionReview(payload.review, quantity);
             } catch (error) {
               return json({ error: error instanceof Error ? error.message : "Check the selection details." }, 400);
             }
           }
-          if (linkedRoom && review) {
+          if (legacyRoom) {
+            const { state: board } = await readExtensionBoard(projectId);
+            selectedItemLabel = verifyLegacyExtensionItem({ board, room: legacyRoom, rooms }, requiredItemKey, itemRevision!).definition.label;
+          }
+          if (linkedRoom && destination === "room_design") {
             const { data: workflow, error: workflowError } = await supabaseAdmin
               .from("room_design_workflows" as any)
               .select("state")
@@ -568,8 +590,10 @@ export const Route = createFileRoute("/api/extension/import-product")({
               .maybeSingle();
             if (workflowError) throw workflowError;
             const state = extensionRoomWorkflow(linkedRoom.name, (workflow as any)?.state);
-            if (extensionSelectionRevision(state, requiredItemKey) !== itemRevision)
+            if (review && extensionSelectionRevision(state, requiredItemKey) !== itemRevision)
               throw new ExtensionSelectionConflict();
+            selectedItemLabel = state.links.find((item) => item.id === requiredItemKey)?.category || "";
+            if (!selectedItemLabel) return json({ error: "That item is no longer available for this room." }, 400);
             if (state.selections.some((item) => item.id === `link-${requiredItemKey}` && item.accuracySource))
               return json({ error: "Review this versioned selection in Room Design before replacing it." }, 409);
           }
@@ -592,7 +616,8 @@ export const Route = createFileRoute("/api/extension/import-product")({
               ? review.purchase.unitPrice || null
               : null
             : normalizeMoneyInput(firstText(productData.price));
-          const materialCategory = inferMaterialCategory(
+          const materialCategory = extensionMaterialCategory(
+            selectedItemLabel,
             `${productName} ${productData.category ?? ""}`,
             sourcePageUrl,
           );
@@ -728,6 +753,51 @@ export const Route = createFileRoute("/api/extension/import-product")({
             ...imageSize,
             visible: true,
           };
+          const capturedProduct = {
+            id: (product as any).id,
+            name: productName,
+            vendor: vendor || "",
+            manufacturer: firstText(productData.manufacturer),
+            finish,
+            sourcePageUrl,
+            imageUrl: imageForProduct,
+            originalImageUrl: originalUpload.publicUrl,
+            price: price || "",
+            sku,
+            dimensions,
+            sizeOptions: (product as any).size_options || undefined,
+            selectedSize: (product as any).selected_size || undefined,
+            quantity,
+            review,
+          };
+          if (legacyRoom) {
+            const result: { saved?: ReturnType<typeof placeLegacyExtensionSelection> } = {};
+            const room = legacyRoom;
+            await saveBoardWithRetry(projectId, (board) => {
+              const saved = placeLegacyExtensionSelection({
+                board, room, rooms, itemKey: requiredItemKey, itemRevision: itemRevision!,
+                product: capturedProduct, layer,
+                placement: (elements) => nextBoardPlacement(elements, layer.width, layer.height),
+              });
+              result.saved = saved;
+              return saved.board;
+            });
+            const saved = result.saved;
+            if (!saved) throw new Error("Could not save the room item.");
+            return json({
+              ok: true, destination, workflowMode: "design_board",
+              productId: (product as any).id, roomId: room.id, roomName: room.name,
+              requiredItemKey, requiredItemLabel: saved.selection.category,
+              replaced: saved.replaced, layerId: saved.layerId, pageId: saved.page.id,
+              boardPageTitle: saved.page.title, imageUrl: imageForProduct,
+              originalImageUrl: originalUpload.publicUrl, backgroundRemovedUrl,
+              price: price || null, warning: colorWarning,
+              reviewed: saved.selection.state === "locked", issues: saved.issues,
+              orderEstimate: extensionOrderEstimate(saved.selection),
+              message: `${productName} saved to ${room.name} → ${saved.selection.category} on the design board.`,
+              openUrl: `/projects/${projectId}/design-boards`,
+            });
+          }
           if (linkedRoom) {
             const merged = await saveLinkedExtensionImport({
               projectId,
@@ -738,23 +808,7 @@ export const Route = createFileRoute("/api/extension/import-product")({
               pageId: linkedBoardPageId,
               itemRevision,
               layer,
-              product: {
-                id: (product as any).id,
-                name: productName,
-                vendor: vendor || "",
-                manufacturer: firstText(productData.manufacturer),
-                finish,
-                sourcePageUrl,
-                imageUrl: imageForProduct,
-                originalImageUrl: originalUpload.publicUrl,
-                price: price || "",
-                sku,
-                dimensions,
-                sizeOptions: (product as any).size_options || undefined,
-                selectedSize: (product as any).selected_size || undefined,
-                quantity,
-                review,
-              },
+              product: capturedProduct,
             });
             return json({
               ok: true,
@@ -834,7 +888,8 @@ export const Route = createFileRoute("/api/extension/import-product")({
             warning: colorWarning,
           });
         } catch (error) {
-          if (error instanceof ExtensionSelectionConflict) return json({ error: error.message }, 409);
+          if (error instanceof ExtensionSelectionConflict || error instanceof LegacyExtensionSelectionConflict)
+            return json({ error: error.message }, 409);
           const message = error instanceof Error ? error.message : "Could not import product.";
           console.error("[Extension Import] Failed", error);
           return json({ error: message }, 500);

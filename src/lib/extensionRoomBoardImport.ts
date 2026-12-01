@@ -213,11 +213,12 @@ export function placeLinkedExtensionSelection({
     notes: selection.notes || (sameProduct ? existing?.notes : "") || "",
     visible: existing?.visible ?? true,
     materialRoomId: room.id,
+    materialCategory: sameProduct && existing?.materialCategory ? existing.materialCategory : layer.materialCategory,
     materialQuantity: selection.quantity ?? null,
     materialQuantityTbd: selection.quantity == null,
     materialQuantityUnit: selection.quantityUnit,
     materialWastePercent: selection.wastePercent,
-    ...(sameProduct && existing?.originalSrc
+    ...(sameProduct && (existing?.originalSrc || existing?.src)
       ? {
           src: existing.src,
           originalSrc: existing.originalSrc,

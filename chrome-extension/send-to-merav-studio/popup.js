@@ -7,12 +7,154 @@ let settings = {};
 let projects = [];
 let roomDesignData = null;
 let selectionCapture = null;
+let capturePending = false;
+let captureSequence = 0;
+let destinationSequence = 0;
+let reviewDestinationKey = "";
+let sending = false;
+let savedDestination = "";
+let preferenceWrites = Promise.resolve();
+
+function savePreferences(syncValues, localValues) {
+  // Keep quick dropdown changes in order, including Chrome's asynchronous storage writes.
+  const write = preferenceWrites.catch(() => {}).then(() => Promise.all([
+    chrome.storage.sync.set(syncValues),
+    ...(localValues ? [chrome.storage.local.set(localValues)] : []),
+  ]));
+  preferenceWrites = write;
+  return write;
+}
 
 function resetSelectionReview() {
-  selectionCapture = null;
+  reviewDestinationKey = "";
   document.getElementById("selectionReview").hidden = true;
-  if (document.getElementById("destinationSelect").value === "room_design")
-    document.getElementById("send").textContent = "Read Product Details";
+  document.getElementById("selectionDetails").hidden = true;
+  document.getElementById("selectionDetails").open = false;
+  document.getElementById("selectionConfirmed").checked = false;
+  updateSendButton();
+}
+
+function selectedRoomItem() {
+  const roomId = document.getElementById("roomSelect").value;
+  const itemId = document.getElementById("requiredItemSelect").value;
+  if (roomDesignData?.selectedRoomId !== roomId) return undefined;
+  return roomDesignData?.items?.find((item) => item.id === itemId);
+}
+
+function currentReviewKey(item) {
+  return [captureSequence, document.getElementById("projectSelect").value,
+    roomDesignData?.selectedRoomId, item?.id, item?.revision].join(":");
+}
+
+function syncSelectionReview() {
+  const item = selectedRoomItem();
+  const roomDesign = document.getElementById("destinationSelect").value === "room_design";
+  if (!selectionCapture || !item || !roomDesign) {
+    resetSelectionReview();
+    return;
+  }
+  const key = currentReviewKey(item);
+  if (key !== reviewDestinationKey) {
+    showSelectionReview(selectionCapture, item);
+    reviewDestinationKey = key;
+  }
+  document.getElementById("selectionDetails").hidden = false;
+  updateSendButton();
+}
+
+function updateSendButton() {
+  const button = document.getElementById("send");
+  const roomDesign = document.getElementById("destinationSelect").value === "room_design";
+  const item = selectedRoomItem();
+  const roomName = document.getElementById("roomSelect").selectedOptions?.[0]?.textContent || "";
+  let label = "Choose a project";
+  let enabled = false;
+  if (document.getElementById("projectSelect").value) {
+    if (roomDesign) {
+      label = "Choose a room and item";
+      if (item) {
+        label = `${item.filled ? "Replace in" : "Save to"} ${roomName} · ${item.label.replace(/\(s\)/gi, "").trim()}`;
+        enabled = Boolean(selectionCapture) && !item.blockedReason && reviewDestinationKey === currentReviewKey(item);
+      }
+      if (!selectionCapture && !capturePending) label = "Read a product to save";
+    } else {
+      label = "Save to board";
+      enabled = Boolean(document.getElementById("boardPageSelect").value);
+    }
+  }
+  if (capturePending && roomDesign) label = "Reading product…";
+  if (savedDestination) label = `Saved to ${savedDestination}`;
+  if (sending) label = "Saving…";
+  button.textContent = label;
+  button.disabled = !enabled || capturePending || sending || Boolean(savedDestination) || LOCAL_ROOM_DESIGN_PREVIEW;
+  document.getElementById("rereadProduct").disabled = capturePending || sending;
+  document.getElementById("saveNote").hidden = !roomDesign || Boolean(savedDestination);
+  document.getElementById("saveAnother").hidden = !savedDestination;
+}
+
+function renderCapturedProduct() {
+  const extraction = selectionCapture?.extraction;
+  const image = document.getElementById("reviewImage");
+  const source = document.getElementById("reviewSource");
+  const variant = document.getElementById("previewVariant");
+  image.hidden = !extraction?.imageUrl;
+  source.hidden = !extraction?.sourcePageUrl;
+  variant.textContent = [extraction?.product?.colorFinish, extraction?.product?.dimensions]
+    .filter(Boolean).join(" · ");
+  variant.hidden = !variant.textContent;
+  if (extraction) {
+    image.src = extraction.imageUrl;
+    source.href = extraction.sourcePageUrl;
+    source.textContent = new URL(extraction.sourcePageUrl).hostname.replace(/^www\./, "");
+    document.getElementById("previewName").textContent = extraction.product.name;
+    const warning = document.getElementById("reviewCaptureWarning");
+    warning.textContent = extraction.warning || "";
+    warning.hidden = !warning.textContent;
+    warning.classList.remove("error");
+  }
+}
+
+async function captureCurrentProduct() {
+  if (sending || LOCAL_ROOM_DESIGN_PREVIEW) return;
+  const sequence = ++captureSequence;
+  selectionCapture = null;
+  savedDestination = "";
+  capturePending = true;
+  resetSelectionReview();
+  renderCapturedProduct();
+  document.getElementById("previewName").textContent = "Reading this product…";
+  document.getElementById("reviewCaptureWarning").hidden = true;
+  try {
+    const response = await chrome.runtime.sendMessage({ type: "MERAV_CAPTURE_PRODUCT" });
+    if (sequence !== captureSequence) return;
+    if (!response?.ok) throw new Error(response?.error || "Could not read this product.");
+    const capture = response.capture;
+    if (!capture?.extraction?.product?.name || !capture.extraction.imageUrl ||
+        !/^https?:\/\//i.test(capture.extraction.sourcePageUrl || ""))
+      throw new Error("Could not read a product name and image. Open the product page and try again.");
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (sequence !== captureSequence) return;
+    if (!tab || tab.id !== capture?.tabId || tab.url !== capture?.pageUrl)
+      throw new Error("The page changed. Read the product again.");
+    selectionCapture = capture;
+    renderCapturedProduct();
+    syncSelectionReview();
+  } catch (error) {
+    if (sequence !== captureSequence) return;
+    selectionCapture = null;
+    resetSelectionReview();
+    renderCapturedProduct();
+    document.getElementById("previewName").textContent = "Open a product page";
+    const warning = document.getElementById("reviewCaptureWarning");
+    warning.textContent = error instanceof Error ? error.message : "Could not read this product.";
+    warning.hidden = false;
+    warning.classList.add("error");
+  } finally {
+    if (sequence === captureSequence) {
+      capturePending = false;
+      updateSendButton();
+    }
+  }
 }
 
 document.addEventListener("DOMContentLoaded", async () => {
@@ -47,8 +189,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       ...(localRoomSettings.roomNameByProject || {}),
     },
   };
-  await loadProjects();
-  await loadPriceQueue();
+  await Promise.allSettled([loadProjects(), captureCurrentProduct(), loadPriceQueue()]);
 });
 
 if (!LOCAL_ROOM_DESIGN_PREVIEW) {
@@ -77,7 +218,7 @@ function renderLocalRoomDesignPreview() {
     projectId: previewProject.id,
     destinationByProject: { [previewProject.id]: "room_design" },
     roomByProject: { [previewProject.id]: "preview-kitchen" },
-    itemByRoom: { "preview-kitchen": "island-pendants" },
+    itemByRoom: { "preview-kitchen": "sink" },
   };
   roomDesignData = {
     selectedRoomId: "preview-kitchen",
@@ -225,10 +366,18 @@ function renderLocalRoomDesignPreview() {
   renderDestinationSelect(true, "room_design");
   document.getElementById("roomDesignFields").hidden = false;
   document.getElementById("boardFields").hidden = true;
-  document.getElementById("send").textContent = "Add to Room Selections";
   renderRoomSelect(roomDesignData.rooms, roomDesignData.selectedRoomId);
-  renderRequiredItems(roomDesignData.items, "island-pendants");
-  restoreQuantity(roomDesignData.selectedRoomId, "island-pendants");
+  renderRequiredItems(roomDesignData.items, "sink");
+  restoreQuantity(roomDesignData.selectedRoomId, "sink");
+  selectionCapture = {
+    extraction: {
+      sourcePageUrl: "https://example.com/sample-kitchen-sink",
+      imageUrl: "data:image/svg+xml," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100"><rect x="8" y="19" width="84" height="62" rx="8" fill="#d8d5ce"/><rect x="16" y="27" width="68" height="46" rx="9" fill="#a6a39c"/><rect x="19" y="30" width="62" height="40" rx="8" fill="#ebe8df"/><circle cx="50" cy="50" r="6" fill="#9a9790"/></svg>'),
+      product: { name: "Sample kitchen sink", vendor: "Product preview", colorFinish: "Brushed stainless steel", dimensions: "30 in W × 18 in D" },
+    },
+  };
+  renderCapturedProduct();
+  syncSelectionReview();
   document.querySelectorAll("button").forEach((button) => {
     button.disabled = !button.hasAttribute("data-preview-enabled");
   });
@@ -250,25 +399,36 @@ function localPreviewItems(labels) {
 
 document.getElementById("projectSelect").addEventListener("change", async (event) => {
   if (LOCAL_ROOM_DESIGN_PREVIEW) return;
+  const sequence = ++destinationSequence;
+  roomDesignData = null;
+  renderBoardPageSelect([], "");
   resetSelectionReview();
   const projectId = event.target.value;
-  await chrome.storage.sync.set({ projectId });
   settings.projectId = projectId;
+  await savePreferences({ projectId });
+  if (sequence !== destinationSequence || document.getElementById("projectSelect").value !== projectId) return;
   await configureProject(projectId);
 });
 
 document.getElementById("destinationSelect").addEventListener("change", async (event) => {
   if (LOCAL_ROOM_DESIGN_PREVIEW) return;
+  const sequence = ++destinationSequence;
+  roomDesignData = null;
+  renderBoardPageSelect([], "");
+  resetSelectionReview();
   const projectId = document.getElementById("projectSelect").value;
   const destination = event.target.value;
   const destinationByProject = { ...(settings.destinationByProject || {}) };
   if (projectId) destinationByProject[projectId] = destination;
   settings.destinationByProject = destinationByProject;
-  await chrome.storage.sync.set({ destinationByProject });
+  await savePreferences({ destinationByProject });
+  if (sequence !== destinationSequence || document.getElementById("projectSelect").value !== projectId ||
+      document.getElementById("destinationSelect").value !== destination) return;
   await showDestination(projectId, destination);
 });
 
 document.getElementById("roomSelect").addEventListener("change", async (event) => {
+  const sequence = ++destinationSequence;
   resetSelectionReview();
   if (LOCAL_ROOM_DESIGN_PREVIEW) {
     roomDesignData.selectedRoomId = event.target.value;
@@ -276,6 +436,7 @@ document.getElementById("roomSelect").addEventListener("change", async (event) =
     const selectedItemId = roomDesignData.items.find((item) => !item.filled)?.id || "";
     renderRequiredItems(roomDesignData.items, selectedItemId);
     restoreQuantity(event.target.value, selectedItemId);
+    syncSelectionReview();
     return;
   }
   const projectId = document.getElementById("projectSelect").value;
@@ -290,10 +451,9 @@ document.getElementById("roomSelect").addEventListener("change", async (event) =
   roomDesignData = null;
   renderRequiredItems([], "");
   setStatus(`Loading ${roomName}...`);
-  await Promise.all([
-    chrome.storage.sync.set({ roomByProject, roomNameByProject }),
-    chrome.storage.local.set({ roomByProject, roomNameByProject }),
-  ]);
+  await savePreferences({ roomByProject, roomNameByProject }, { roomByProject, roomNameByProject });
+  if (sequence !== destinationSequence || document.getElementById("projectSelect").value !== projectId ||
+      document.getElementById("roomSelect").value !== roomId) return;
   await loadRoomDesign(projectId, roomId);
 });
 
@@ -301,11 +461,12 @@ document.getElementById("requiredItemSelect").addEventListener("change", async (
   resetSelectionReview();
   const roomId = document.getElementById("roomSelect").value;
   restoreQuantity(roomId, event.target.value);
+  syncSelectionReview();
   if (LOCAL_ROOM_DESIGN_PREVIEW) return;
   const itemByRoom = { ...(settings.itemByRoom || {}) };
   if (roomId) itemByRoom[roomId] = event.target.value;
   settings.itemByRoom = itemByRoom;
-  await chrome.storage.sync.set({ itemByRoom });
+  await savePreferences({ itemByRoom });
 });
 
 document.getElementById("showAddProductType").addEventListener("click", () => {
@@ -342,7 +503,7 @@ document.getElementById("quantityInput").addEventListener("change", async (event
     [`${roomId}:${itemId}`]: quantity,
   };
   settings.quantityByItem = quantityByItem;
-  await chrome.storage.sync.set({ quantityByItem });
+  await savePreferences({ quantityByItem });
 });
 
 document.getElementById("boardPageSelect").addEventListener("change", async (event) => {
@@ -351,12 +512,14 @@ document.getElementById("boardPageSelect").addEventListener("change", async (eve
   const projectId = document.getElementById("projectSelect").value;
   const boardPageByProject = { ...(settings.boardPageByProject || {}) };
   if (projectId) boardPageByProject[projectId] = boardPageId;
-  await chrome.storage.sync.set({ boardPageId, boardPageByProject });
   settings.boardPageId = boardPageId;
   settings.boardPageByProject = boardPageByProject;
+  updateSendButton();
+  await savePreferences({ boardPageId, boardPageByProject });
 });
 
 document.getElementById("send").addEventListener("click", async () => {
+  if (sending || capturePending || savedDestination) return;
   const projectId = document.getElementById("projectSelect").value;
   const destination = document.getElementById("destinationSelect").value;
   const boardPageId = document.getElementById("boardPageSelect").value;
@@ -386,8 +549,16 @@ document.getElementById("send").addEventListener("click", async () => {
     return;
   }
   const item = roomDesignData?.items?.find((candidate) => candidate.id === requiredItemKey);
+  if (item?.blockedReason && destination === "room_design") {
+    setStatus(item.blockedReason, true);
+    return;
+  }
   if (destination === "room_design" && (roomDesignData.selectionReviewVersion !== 1 || !item?.revision)) {
     setStatus("This Studio server needs the selection review update before saving from this extension.", true);
+    return;
+  }
+  if (destination === "room_design" && reviewDestinationKey !== currentReviewKey(item)) {
+    setStatus("Wait for the product and item details to finish loading.", true);
     return;
   }
 
@@ -397,20 +568,7 @@ document.getElementById("send").addEventListener("click", async () => {
     let review;
     if (destination === "room_design") {
       if (!selectionCapture) {
-        setStatus("Reading the current product page…");
-        const response = await chrome.runtime.sendMessage({ type: "MERAV_CAPTURE_PRODUCT" });
-        if (!response?.ok) throw new Error(response?.error || "Could not read this product.");
-        if (document.getElementById("projectSelect").value !== projectId ||
-            document.getElementById("destinationSelect").value !== destination ||
-            document.getElementById("roomSelect").value !== roomId ||
-            document.getElementById("requiredItemSelect").value !== requiredItemKey) return;
-        selectionCapture = response.capture;
-        showSelectionReview(selectionCapture, item);
-        document.getElementById("send").textContent = item.filled
-          ? "Replace Room Selection"
-          : "Save Room Selection";
-        setStatus("");
-        return;
+        throw new Error("Read the product page before saving.");
       }
       quantity = parseMeravQuantity(document.getElementById("quantityInput").value || "TBD");
       review = selectionReviewValues();
@@ -448,23 +606,27 @@ document.getElementById("send").addEventListener("click", async () => {
       true,
     );
     if (destination === "room_design") {
+      savedDestination = `${roomName} · ${item.label.replace(/\(s\)/gi, "").trim()}`;
       resetSelectionReview();
-      const loaded = await loadRoomDesign(projectId, roomId, response.nextItemId || "");
+      const loaded = await loadRoomDesign(projectId, roomId, requiredItemKey);
       document.getElementById("openRoom").hidden = !loaded;
       if (loaded && response.reviewed !== undefined) {
         const estimate = response.orderEstimate;
         const order = estimate ? ` Order estimate: ${estimate.quantity} ${estimate.unit}${estimate.total ? ` · ${estimate.total}` : ""}.` : "";
-        const issues = response.issues || [];
-        const saved = response.replaced ? "Selection replaced" : "Selection saved";
-        const board = response.boardPageTitle ? ` Also placed on ${response.boardPageTitle}.` : "";
+        const saved = response.replaced ? "Product replaced" : "Product saved";
+        const board = response.boardPageTitle ? ` On ${response.boardPageTitle}.` : "";
+        const message = response.message || `${saved}.${board}`;
         setStatus(response.reviewed
-          ? `${saved} and verified.${board}${order}`
-          : `${saved} · Needs review.${board} ${issues.length ? issues.join(" ") : "Confirm the selection in Studio."}${order}`);
+          ? `${message} Verified.${order}`
+          : `${message} Needs review in Studio.${order}`);
       }
-    } else if (response.openUrl) {
-      const openRoom = document.getElementById("openRoom");
-      openRoom.dataset.url = response.openUrl;
-      openRoom.hidden = false;
+    } else {
+      savedDestination = "board";
+      if (response.openUrl) {
+        const openRoom = document.getElementById("openRoom");
+        openRoom.dataset.url = response.openUrl;
+        openRoom.hidden = false;
+      }
     }
   } catch (error) {
     setProgress(0, "", false);
@@ -475,8 +637,21 @@ document.getElementById("send").addEventListener("click", async () => {
 });
 
 document.getElementById("rereadProduct").addEventListener("click", () => {
+  setStatus("");
+  return captureCurrentProduct();
+});
+
+document.getElementById("saveAnother").addEventListener("click", () => {
+  if (sending) return;
+  savedDestination = "";
   resetSelectionReview();
-  document.getElementById("send").click();
+  if (document.getElementById("destinationSelect").value === "room_design") {
+    document.getElementById("requiredItemSelect").value = "";
+    renderSavedRoomProduct(undefined);
+    document.getElementById("requiredItemSelect").focus();
+  }
+  setStatus("Choose where to save this product.");
+  updateSendButton();
 });
 
 document.getElementById("openRoom").addEventListener("click", async () => {
@@ -561,7 +736,7 @@ async function connectToStudio() {
     );
   }
   const values = { extensionToken: token, studioUrl: returnedStudioUrl };
-  await chrome.storage.sync.set(values);
+  await savePreferences(values);
   return values;
 }
 
@@ -609,22 +784,26 @@ function renderSelect(projects, selectedProjectId) {
 }
 
 async function configureProject(projectId) {
+  if (document.getElementById("projectSelect").value !== projectId) return false;
+  const sequence = destinationSequence;
   const project = projects.find((candidate) => candidate.id === projectId);
   const remembered = settings.destinationByProject?.[projectId];
-  const destination = project?.roomDesignV2
+  const hasRoomSelections = Boolean(project?.roomSelections ?? project?.roomDesignV2);
+  const destination = hasRoomSelections
     ? remembered === "design_board"
       ? "design_board"
       : "room_design"
     : "design_board";
-  renderDestinationSelect(Boolean(project?.roomDesignV2), destination);
+  renderDestinationSelect(hasRoomSelections, destination);
   if (projectId) {
     const destinationByProject = {
       ...(settings.destinationByProject || {}),
       [projectId]: destination,
     };
     settings.destinationByProject = destinationByProject;
-    await chrome.storage.sync.set({ destinationByProject });
+    await savePreferences({ destinationByProject });
   }
+  if (sequence !== destinationSequence || document.getElementById("projectSelect").value !== projectId) return false;
   return showDestination(projectId, destination);
 }
 
@@ -634,7 +813,7 @@ function renderDestinationSelect(hasRoomDesign, selectedDestination) {
   if (hasRoomDesign) {
     const roomDesign = document.createElement("option");
     roomDesign.value = "room_design";
-    roomDesign.textContent = "Room Design Selections *NEW*";
+    roomDesign.textContent = "Room and item";
     select.appendChild(roomDesign);
   }
   const board = document.createElement("option");
@@ -645,15 +824,16 @@ function renderDestinationSelect(hasRoomDesign, selectedDestination) {
 }
 
 async function showDestination(projectId, destination) {
+  destinationSequence += 1;
   const roomDesign = destination === "room_design";
+  roomDesignData = null;
+  renderBoardPageSelect([], "");
   resetSelectionReview();
   document.getElementById("roomDesignFields").hidden = !roomDesign;
   document.getElementById("boardFields").hidden = roomDesign;
   document.getElementById("openRoom").hidden = true;
   document.getElementById("openRoom").dataset.url = "";
-  document.getElementById("send").textContent = roomDesign
-    ? "Read Product Details"
-    : "Send Current Product";
+  updateSendButton();
   if (!projectId) {
     renderBoardPageSelect([], "");
     renderRoomSelect([], "");
@@ -669,6 +849,11 @@ async function loadRoomDesign(projectId, requestedRoomId = "", preferredItemId =
     renderRequiredItems([], "");
     return true;
   }
+  if (document.getElementById("projectSelect").value !== projectId ||
+      document.getElementById("destinationSelect").value !== "room_design") return false;
+  const sequence = ++destinationSequence;
+  roomDesignData = null;
+  resetSelectionReview();
   try {
     const rememberedRoomId = requestedRoomId || settings.roomByProject?.[projectId] || "";
     const studioUrl = normalizeStudioUrl(settings.studioUrl);
@@ -678,6 +863,8 @@ async function loadRoomDesign(projectId, requestedRoomId = "", preferredItemId =
       headers: { Authorization: `Bearer ${settings.extensionToken}` },
     });
     const body = await response.json().catch(() => ({}));
+    if (sequence !== destinationSequence || document.getElementById("projectSelect").value !== projectId ||
+        document.getElementById("destinationSelect").value !== "room_design") return false;
     if (!response.ok || body.error) {
       throw new Error(body.error || `Could not load Room Design (${response.status}).`);
     }
@@ -700,13 +887,15 @@ async function loadRoomDesign(projectId, requestedRoomId = "", preferredItemId =
     settings.roomByProject = roomByProject;
     settings.roomNameByProject = roomNameByProject;
     settings.itemByRoom = itemByRoom;
-    await Promise.all([
-      chrome.storage.sync.set({ roomByProject, roomNameByProject, itemByRoom }),
-      chrome.storage.local.set({ roomByProject, roomNameByProject }),
-    ]);
+    await savePreferences({ roomByProject, roomNameByProject, itemByRoom }, { roomByProject, roomNameByProject });
+    if (sequence !== destinationSequence || document.getElementById("projectSelect").value !== projectId ||
+        document.getElementById("roomSelect").value !== roomId) return false;
     restoreQuantity(roomId, selectedItemId);
+    syncSelectionReview();
+    if (document.getElementById("status").textContent.startsWith("Loading ")) setStatus("");
     return true;
   } catch (error) {
+    if (sequence !== destinationSequence) return false;
     roomDesignData = null;
     renderRoomSelect([], "");
     renderRequiredItems([], "");
@@ -738,7 +927,7 @@ function renderRequiredItems(items, selectedItemId) {
   select.textContent = "";
   const empty = document.createElement("option");
   empty.value = "";
-  empty.textContent = items.length ? "Choose a product type" : "No product types available";
+  empty.textContent = items.length ? "Choose an item" : "No items available";
   select.appendChild(empty);
   [...items].sort((left, right) =>
     left.label.localeCompare(right.label, "en", { sensitivity: "base", numeric: true }),
@@ -754,6 +943,7 @@ function renderRequiredItems(items, selectedItemId) {
   });
   if (items.some((item) => item.id === selectedItemId)) select.value = selectedItemId;
   renderSavedRoomProduct(items.find((item) => item.id === select.value));
+  updateSendButton();
 }
 
 function renderSavedRoomProduct(item) {
@@ -762,6 +952,9 @@ function renderSavedRoomProduct(item) {
   const product = item?.filled ? item.productName || "Product selected" : "";
   summary.textContent = product && item.reviewed === false ? `${product} · Needs review` : product;
   notice.hidden = !product;
+  const blocked = document.getElementById("itemBlockedNotice");
+  blocked.textContent = item?.blockedReason || "";
+  blocked.hidden = !blocked.textContent;
 }
 
 function restoreQuantity(roomId, itemId) {
@@ -772,6 +965,7 @@ function restoreQuantity(roomId, itemId) {
     restoredMeravQuantity(item, item?.filled ? undefined : remembered),
   );
   document.getElementById("quantityInput").setCustomValidity("");
+  updateSendButton();
 }
 
 function hideAddProductType() {
@@ -780,7 +974,9 @@ function hideAddProductType() {
 }
 
 async function addProductType() {
+  const sequence = destinationSequence;
   const projectId = document.getElementById("projectSelect").value;
+  const destination = document.getElementById("destinationSelect").value;
   const roomId = document.getElementById("roomSelect").value;
   const roomName =
     document.getElementById("roomSelect").selectedOptions?.[0]?.textContent?.trim() || "";
@@ -797,6 +993,7 @@ async function addProductType() {
   if (existing) {
     renderRequiredItems(roomDesignData.items, existing.id);
     restoreQuantity(roomId, existing.id);
+    syncSelectionReview();
     hideAddProductType();
     return setStatus(`${existing.label} is already in this room.`);
   }
@@ -813,6 +1010,7 @@ async function addProductType() {
     roomDesignData.itemsByRoom[roomId] = roomDesignData.items;
     renderRequiredItems(roomDesignData.items, item.id);
     restoreQuantity(roomId, item.id);
+    syncSelectionReview();
     hideAddProductType();
     return setStatus(`${label} added to this preview room.`);
   }
@@ -832,11 +1030,26 @@ async function addProductType() {
       body: JSON.stringify({ projectId, roomId, roomName, productTypeLabel: label }),
     });
     const body = await response.json().catch(() => ({}));
+    if (sequence !== destinationSequence || document.getElementById("projectSelect").value !== projectId ||
+        document.getElementById("roomSelect").value !== roomId ||
+        document.getElementById("destinationSelect").value !== destination) return;
     if (!response.ok || body.error) {
       throw new Error(body.error || `Could not add product type (${response.status}).`);
     }
     hideAddProductType();
-    await loadRoomDesign(projectId, roomId, body.item?.id || "");
+    if (body.transient && body.item?.id &&
+        document.getElementById("projectSelect").value === projectId &&
+        document.getElementById("roomSelect").value === roomId &&
+        roomDesignData?.selectedRoomId === roomId) {
+      roomDesignData.items = [
+        ...roomDesignData.items.filter((item) => item.id !== body.item.id), body.item,
+      ];
+      renderRequiredItems(roomDesignData.items, body.item.id);
+      restoreQuantity(roomId, body.item.id);
+      syncSelectionReview();
+    } else {
+      await loadRoomDesign(projectId, roomId, body.item?.id || "");
+    }
     setStatus(
       body.added
         ? `${body.item.label} added to ${body.roomName || roomName}.`
@@ -860,6 +1073,9 @@ async function loadBoardPages(projectId) {
     renderBoardPageSelect([], "");
     return true;
   }
+  if (document.getElementById("projectSelect").value !== projectId ||
+      document.getElementById("destinationSelect").value !== "design_board") return false;
+  const sequence = ++destinationSequence;
 
   try {
     const studioUrl = normalizeStudioUrl(settings.studioUrl);
@@ -868,6 +1084,8 @@ async function loadBoardPages(projectId) {
       { headers: { Authorization: `Bearer ${token}` } },
     );
     const body = await response.json().catch(() => ({}));
+    if (sequence !== destinationSequence || document.getElementById("projectSelect").value !== projectId ||
+        document.getElementById("destinationSelect").value !== "design_board") return false;
     if (!response.ok || body.error) {
       throw new Error(body.error || `Could not load board pages (${response.status}).`);
     }
@@ -884,12 +1102,14 @@ async function loadBoardPages(projectId) {
         ...(settings.boardPageByProject || {}),
         [projectId]: selectedPageId,
       };
-      await chrome.storage.sync.set({ boardPageId: selectedPageId, boardPageByProject });
       settings.boardPageId = selectedPageId;
       settings.boardPageByProject = boardPageByProject;
+      await savePreferences({ boardPageId: selectedPageId, boardPageByProject });
+      if (sequence !== destinationSequence) return false;
     }
     return true;
   } catch (error) {
+    if (sequence !== destinationSequence) return false;
     renderBoardPageSelect([], "");
     setStatus(error instanceof Error ? error.message : "Could not load board pages.", true);
     return false;
@@ -915,6 +1135,7 @@ function renderBoardPageSelect(pages, selectedPageId) {
   if (selectedPageId && pages.some((page) => page.id === selectedPageId)) {
     select.value = selectedPageId;
   }
+  updateSendButton();
 }
 
 function setStatus(message, isError = false) {
@@ -934,9 +1155,10 @@ function setProgress(percent, message, done = false) {
 }
 
 function setSending(isSending) {
-  document.getElementById("send").disabled = isSending;
-  for (const id of ["projectSelect", "destinationSelect", "roomSelect", "requiredItemSelect", "rereadProduct", "showAddProductType"])
+  sending = isSending;
+  for (const id of ["projectSelect", "destinationSelect", "roomSelect", "requiredItemSelect", "boardPageSelect", "rereadProduct", "showAddProductType", "saveAnother"])
     document.getElementById(id).disabled = isSending;
+  updateSendButton();
 }
 
 async function requestVendorAccess() {

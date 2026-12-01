@@ -47,3 +47,4 @@ supabase/.temp/
 /preview/construction-drawings/public/auto-match-*.json
 /preview/construction-drawings/public/bartow-current-construction.pdf
 /output/construction-drawings-*
+/output/extensions/

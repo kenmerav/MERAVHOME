@@ -102,18 +102,19 @@ function showSelectionReview(capture, item) {
   document.getElementById("reviewLocation").value = item?.installationLocation || "";
   setReviewFields("product", REVIEW_PRODUCT_FIELDS, product);
   const itemName = `${item?.label || ""} ${product.name}`;
-  const isTile =
-    (!/\b(drain|faucet|sconces?|pendants?|chandeliers?|toilets?|wallpaper|vanit(?:y|ies))\b/i.test(
-      itemName,
-    ) &&
-      /\b(tile|tiles|mosaic|zellige|terracotta|porcelain|ceramic)\b/i.test(itemName)) ||
-    item?.tile?.surface === "Tile";
+  const explicitTileItem = /\b(tile|tiles|mosaic)\b/i.test(item?.label || "");
+  const fixtureWords = /\b(sinks?|tubs?|drains?|faucets?|sconces?|pendants?|chandeliers?|toilets?|wallpaper|vanit(?:y|ies)|shower system|pot filler|appliances?)\b/i;
+  const fixtureItem = !explicitTileItem && fixtureWords.test(item?.label || "");
+  // A porcelain sink is still counted as a sink. Destination type wins over material words.
+  const isTile = !fixtureItem && (explicitTileItem || item?.tile?.surface === "Tile" ||
+    (!fixtureWords.test(product.name) &&
+      /\b(tile|tiles|mosaic|zellige|terracotta|porcelain|ceramic)\b/i.test(itemName)));
   const quantityUnit =
     isTile && (!item?.filled || item?.quantityUnit === "gallon")
       ? "sq ft"
       : item?.quantityUnit || "each";
   document.getElementById("quantityUnitInput").value = quantityUnit;
-  document.getElementById("reviewSurface").value = isTile ? "Tile" : item?.tile?.surface || "";
+  document.getElementById("reviewSurface").value = isTile ? "Tile" : fixtureItem ? "" : item?.tile?.surface || "";
   document.getElementById("tileReview").hidden = !isTile;
   setReviewFields("tile", REVIEW_TILE_FIELDS, {
     ...item?.tile,

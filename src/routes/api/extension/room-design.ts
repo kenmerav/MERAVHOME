@@ -10,6 +10,9 @@ import { randomUUID } from "node:crypto";
 import { roomDetailValue } from "@/lib/roomDesignDetails";
 import { roomDesignTileFields } from "@/lib/roomDesignTile";
 import { extensionRoomWorkflow, extensionSelectionRevision } from "@/lib/extensionSelectionRevision.server";
+import { normalizeExtensionBoardState } from "@/lib/extensionBoardState";
+import { legacyExtensionCustomItem, legacyExtensionRoomItems } from "@/lib/extensionLegacyRoomImport.server";
+import type { ExtensionImportLayer } from "@/lib/extensionRoomBoardImport";
 
 function corsHeaders() {
   return {
@@ -38,7 +41,7 @@ function cleanText(value: unknown) {
 }
 
 async function verifyRoomDesignProject(projectId: string, roomId: string, expectedRoomName = "") {
-  const [{ data: featureFlag }, { data: enrollment }, { data: room, error: roomError }] =
+  const [{ data: featureFlag, error: flagError }, { data: enrollment, error: enrollmentError }, { data: room, error: roomError }] =
     await Promise.all([
       supabaseAdmin
         .from("studio_feature_flags" as any)
@@ -57,9 +60,9 @@ async function verifyRoomDesignProject(projectId: string, roomId: string, expect
         .eq("project_id", projectId)
         .maybeSingle(),
     ]);
-  if (roomError) throw roomError;
-  if ((featureFlag as any)?.enabled !== true || !enrollment) {
-    throw new Error("This project is not using the new Room Design process.");
+  if (roomError || flagError || enrollmentError) throw roomError || flagError || enrollmentError;
+  if (enrollment && (featureFlag as any)?.enabled !== true) {
+    throw new Error("Room selections are temporarily disabled for this project.");
   }
   if (!room) throw new Error("That room does not belong to the selected project.");
   if (!roomDesignRoomNamesMatch(expectedRoomName, cleanText((room as any).name))) {
@@ -67,7 +70,7 @@ async function verifyRoomDesignProject(projectId: string, roomId: string, expect
       `Room selection changed. Reopen the extension and choose ${expectedRoomName} again.`,
     );
   }
-  return room as { id: string; name: string };
+  return { ...room, roomDesignV2: Boolean(enrollment) } as { id: string; name: string; roomDesignV2: boolean };
 }
 
 async function saveCustomProductType(
@@ -77,6 +80,7 @@ async function saveCustomProductType(
   label: string,
 ) {
   const room = await verifyRoomDesignProject(projectId, roomId, roomName);
+  if (!room.roomDesignV2) throw new Error("The project’s selection workflow changed. Reopen the extension.");
   for (let attempt = 0; attempt < 3; attempt += 1) {
     const { data: workflow, error } = await supabaseAdmin
       .from("room_design_workflows" as any)
@@ -151,6 +155,20 @@ export const Route = createFileRoute("/api/extension/room-design")({
             return json({ error: "Product type names must be 80 characters or fewer." }, 400);
           }
 
+          const room = await verifyRoomDesignProject(projectId, roomId, roomName);
+          if (!room.roomDesignV2) {
+            const [{ data: saved, error: boardError }, { data: rooms, error: roomsError }] = await Promise.all([
+              supabaseAdmin.from("design_boards" as any).select("board_state").eq("project_id", projectId).maybeSingle(),
+              supabaseAdmin.from("rooms").select("id,name").eq("project_id", projectId),
+            ]);
+            if (boardError || roomsError) throw boardError || roomsError;
+            const result = legacyExtensionCustomItem({
+              board: normalizeExtensionBoardState<ExtensionImportLayer>((saved as any)?.board_state),
+              room, rooms: rooms ?? [],
+            }, label);
+            return json({ ...result, roomName: room.name, workflowMode: "design_board", transient: true });
+          }
+
           const result = await saveCustomProductType(projectId, roomId, roomName, label);
           return json({
             item: {
@@ -180,7 +198,7 @@ export const Route = createFileRoute("/api/extension/room-design")({
           const requestedRoomId = url.searchParams.get("roomId")?.trim() || "";
           if (!projectId) return json({ error: "Choose a Studio project first." }, 400);
 
-          const [{ data: featureFlag }, { data: enrollment }, { data: rooms, error: roomsError }] =
+          const [{ data: featureFlag, error: flagError }, { data: enrollment, error: enrollmentError }, { data: rooms, error: roomsError }] =
             await Promise.all([
               supabaseAdmin
                 .from("studio_feature_flags" as any)
@@ -198,9 +216,9 @@ export const Route = createFileRoute("/api/extension/room-design")({
                 .eq("project_id", projectId)
                 .order("sort_order", { ascending: true }),
             ]);
-          if (roomsError) throw roomsError;
-          if ((featureFlag as any)?.enabled !== true || !enrollment) {
-            return json({ error: "This project is not using the new Room Design process." }, 403);
+          if (roomsError || flagError || enrollmentError) throw roomsError || flagError || enrollmentError;
+          if (enrollment && (featureFlag as any)?.enabled !== true) {
+            return json({ error: "Room selections are temporarily disabled for this project." }, 403);
           }
 
           const roomRows = (rooms ?? []) as Array<{ id: string; name: string; sort_order: number }>;
@@ -213,6 +231,24 @@ export const Route = createFileRoute("/api/extension/room-design")({
             );
           }
           if (!selectedRoom) return json({ selectionReviewVersion: 1, rooms: [], selectedRoomId: "", items: [] });
+
+          if (!enrollment) {
+            const { data: saved, error: boardError } = await supabaseAdmin
+              .from("design_boards" as any).select("board_state").eq("project_id", projectId).maybeSingle();
+            if (boardError) throw boardError;
+            return json({
+              selectionReviewVersion: 1,
+              workflowMode: "design_board",
+              rooms: roomRows.map((room) => ({ id: room.id, name: room.name })),
+              selectedRoomId: selectedRoom.id,
+              selectedRoomName: selectedRoom.name,
+              items: legacyExtensionRoomItems({
+                board: normalizeExtensionBoardState<ExtensionImportLayer>((saved as any)?.board_state),
+                room: selectedRoom, rooms: roomRows,
+              }),
+              openUrl: `/projects/${projectId}/design-boards`,
+            });
+          }
 
           const { data: workflow, error: workflowError } = await supabaseAdmin
             .from("room_design_workflows" as any)
@@ -253,6 +289,7 @@ export const Route = createFileRoute("/api/extension/room-design")({
 
           return json({
             selectionReviewVersion: 1,
+            workflowMode: "room_design",
             rooms: roomRows.map((room) => ({ id: room.id, name: room.name })),
             selectedRoomId: selectedRoom.id,
             selectedRoomName: selectedRoom.name,
