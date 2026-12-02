@@ -27,6 +27,7 @@ import { SpecQuantityEditor } from "@/components/SpecQuantityEditor";
 import type { SpecQuantityPatch, SpecQuantityUnit } from "@/lib/specQuantity";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Dialog, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { toast } from "sonner";
 import { financialInvoiceLedger } from "@/lib/financialInvoiceLedger";
 import { saveDesignAccuracyPrice } from "@/lib/designAccuracyPricing";
@@ -376,7 +377,16 @@ function ProcurementPage() {
     const savedId = materialId ? await saveMaterialProductDetails(materialId, patch) : productId;
     if (!savedId) throw new Error("Could not find this item.");
     if (!materialId && !await db.updateProduct(savedId, patch)) throw new Error("Could not save this item.");
-    await Promise.all([
+    // Publish confirmed edits before refreshing the project-wide procurement list.
+    await qc.cancelQueries({ queryKey: ["procurement"], exact: true });
+    qc.setQueryData<typeof procurementItems>(["procurement"], current => current?.map(row => {
+      const product = row.room_product.product;
+      if (product?.id !== savedId) return row;
+      // A different Room Design selection may have its own projected price.
+      if (row.material?.design_accuracy_fact && row.material.id !== materialId) return row;
+      return { ...row, room_product: { ...row.room_product, product: { ...product, ...patch } } };
+    }));
+    void Promise.all([
       qc.invalidateQueries({ queryKey: ["procurement"] }),
       qc.invalidateQueries({ queryKey: ["materialItems"] }),
       qc.invalidateQueries({ queryKey: ["catalog"] }),
@@ -409,13 +419,11 @@ function ProcurementPage() {
       await saveProductPatch(item.room_product?.product?.id, item.material?.id, patch);
       if (decisionSaved) toast.info("Pricing saved. Confirm the updated price and basis in Room Design before ordering.");
     } catch (error) {
+      // A partial write or a stale decision requires fresh server values before retry.
+      void qc.invalidateQueries({ queryKey: ["procurement"] });
+      void qc.invalidateQueries({ queryKey: ["materialItems"] });
       if (decisionSaved) throw new Error("The Spec Book price was saved, but the catalog pricing could not be saved. Refresh and check the other pricing fields.");
       throw error;
-    } finally {
-      await Promise.all([
-        qc.invalidateQueries({ queryKey: ["procurement"] }),
-        qc.invalidateQueries({ queryKey: ["materialItems"] }),
-      ]);
     }
   };
 
@@ -1352,8 +1360,8 @@ function PricingEditor({
   };
 
   return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild>
+    <Dialog open={open} onOpenChange={next => { if (!saving) setOpen(next); }}>
+      <DialogTrigger asChild>
         <button
           type="button"
           disabled={disabled}
@@ -1383,80 +1391,83 @@ function PricingEditor({
           <PricingTextSummary label="Price is per" value={priceUnit === "unit" ? "Unit / item" : priceUnit === "sq_ft" ? "Square foot" : "Not set"} />
           <PricingSummary label="Shipping" value={shipping} />
         </button>
-      </PopoverTrigger>
-      <PopoverContent className="w-80 p-4" align="start">
-        <div className="mb-4">
-          <div className="eyebrow mb-1">Edit Pricing</div>
-          <div className="font-display text-lg leading-tight">{productName}</div>
-          <p className="mt-1 text-xs text-muted-foreground">
-            These values also update the Product Catalog.
-          </p>
+      </DialogTrigger>
+      <DialogContent className="flex max-h-[calc(100dvh-1rem)] w-[calc(100%-1rem)] max-w-md flex-col gap-0 overflow-hidden p-0">
+        <div className="min-h-0 overflow-y-auto overscroll-contain p-4 sm:p-5">
+          <div className="mb-4">
+            <div className="eyebrow mb-1">Edit Pricing</div>
+            <DialogTitle className="pr-6 font-display text-lg leading-tight">{productName}</DialogTitle>
+            <DialogDescription className="mt-1 text-xs text-muted-foreground">
+              These values also update the Product Catalog.
+            </DialogDescription>
+          </div>
+          <div className="space-y-3">
+            <MoneyInput
+              label="Retail Price"
+              value={draft.retail_price}
+              onChange={(value) => setDraft((current) => ({ ...current, retail_price: value }))}
+            />
+            <MoneyInput
+              label="Our Price"
+              value={draft.unit_cost}
+              onChange={(value) => setDraft((current) => ({ ...current, unit_cost: value }))}
+            />
+            <label className="block">
+              <span className="eyebrow mb-1.5 block">Markup Based On</span>
+              <select
+                value={draft.markup_basis}
+                onChange={(event) =>
+                  setDraft((current) => ({
+                    ...current,
+                    markup_basis: event.target.value as MarkupBasis,
+                  }))
+                }
+                className="h-10 w-full border border-input bg-background px-3 text-sm"
+              >
+                <option value="retail_price">Retail Price</option>
+                <option value="our_price">Our Price</option>
+              </select>
+            </label>
+            <PercentInput
+              label="Markup"
+              value={draft.markup_percent}
+              onChange={(value) => setDraft((current) => ({ ...current, markup_percent: value }))}
+            />
+            {calculatedClientPrice == null ? (
+              <MoneyInput label="Price" value={draft.price} onChange={(value) => setDraft((current) => ({ ...current, price: value }))} />
+            ) : <div className="border border-border bg-bone/40 px-3 py-2.5">
+              <div className="eyebrow mb-1">Price</div>
+              <div className="font-display text-xl">
+                {calculatedClientPrice == null
+                  ? displayMoney(price)
+                  : formatMoney(calculatedClientPrice)}
+              </div>
+              <p className="mt-1 text-[11px] leading-4 text-muted-foreground">
+                {calculatedClientPrice == null
+                  ? "Enter the selected base price and a markup to calculate a new client price."
+                  : `Calculated from ${draft.markup_basis === "our_price" ? "Our Price" : "Retail Price"}.`}
+              </p>
+            </div>}
+            <MoneyInput
+              label="Shipping"
+              value={draft.shipping}
+              onChange={(value) => setDraft((current) => ({ ...current, shipping: value }))}
+            />
+            <label className="block">
+              <span className="eyebrow mb-1.5 block">Price is per</span>
+              <select aria-label="Price is per" value={draft.price_unit} onChange={(event) => setDraft((current) => ({ ...current, price_unit: event.target.value === "unit" || event.target.value === "sq_ft" ? event.target.value : "" }))} className="h-10 w-full border border-input bg-background px-3 text-sm">
+                <option value="">Choose unit</option>
+                <option value="unit">Unit / item</option>
+                <option value="sq_ft">Square foot</option>
+              </select>
+              <span className="mt-1 block text-xs text-muted-foreground">Changing the basis does not convert the price.</span>
+            </label>
+          </div>
         </div>
-        <div className="space-y-3">
-          <MoneyInput
-            label="Retail Price"
-            value={draft.retail_price}
-            onChange={(value) => setDraft((current) => ({ ...current, retail_price: value }))}
-          />
-          <MoneyInput
-            label="Our Price"
-            value={draft.unit_cost}
-            onChange={(value) => setDraft((current) => ({ ...current, unit_cost: value }))}
-          />
-          <label className="block">
-            <span className="eyebrow mb-1.5 block">Markup Based On</span>
-            <select
-              value={draft.markup_basis}
-              onChange={(event) =>
-                setDraft((current) => ({
-                  ...current,
-                  markup_basis: event.target.value as MarkupBasis,
-                }))
-              }
-              className="h-10 w-full border border-input bg-background px-3 text-sm"
-            >
-              <option value="retail_price">Retail Price</option>
-              <option value="our_price">Our Price</option>
-            </select>
-          </label>
-          <PercentInput
-            label="Markup"
-            value={draft.markup_percent}
-            onChange={(value) => setDraft((current) => ({ ...current, markup_percent: value }))}
-          />
-          {calculatedClientPrice == null ? (
-            <MoneyInput label="Price" value={draft.price} onChange={(value) => setDraft((current) => ({ ...current, price: value }))} />
-          ) : <div className="border border-border bg-bone/40 px-3 py-2.5">
-            <div className="eyebrow mb-1">Price</div>
-            <div className="font-display text-xl">
-              {calculatedClientPrice == null
-                ? displayMoney(price)
-                : formatMoney(calculatedClientPrice)}
-            </div>
-            <p className="mt-1 text-[11px] leading-4 text-muted-foreground">
-              {calculatedClientPrice == null
-                ? "Enter the selected base price and a markup to calculate a new client price."
-                : `Calculated from ${draft.markup_basis === "our_price" ? "Our Price" : "Retail Price"}.`}
-            </p>
-          </div>}
-          <MoneyInput
-            label="Shipping"
-            value={draft.shipping}
-            onChange={(value) => setDraft((current) => ({ ...current, shipping: value }))}
-          />
-          <label className="block">
-            <span className="eyebrow mb-1.5 block">Price is per</span>
-            <select aria-label="Price is per" value={draft.price_unit} onChange={(event) => setDraft((current) => ({ ...current, price_unit: event.target.value === "unit" || event.target.value === "sq_ft" ? event.target.value : "" }))} className="h-10 w-full border border-input bg-background px-3 text-sm">
-              <option value="">Choose unit</option>
-              <option value="unit">Unit / item</option>
-              <option value="sq_ft">Square foot</option>
-            </select>
-            <span className="mt-1 block text-xs text-muted-foreground">Changing the basis does not convert the price.</span>
-          </label>
-        </div>
-        <div className="mt-5 flex items-center justify-end gap-2">
+        <div className="flex shrink-0 items-center justify-end gap-2 border-t bg-background px-4 py-3">
           <button
             type="button"
+            disabled={saving}
             onClick={() => setOpen(false)}
             className="h-9 border border-border px-4 text-xs"
           >
@@ -1471,8 +1482,8 @@ function PricingEditor({
             {saving ? "Saving..." : "Save Pricing"}
           </button>
         </div>
-      </PopoverContent>
-    </Popover>
+      </DialogContent>
+    </Dialog>
   );
 }
 
