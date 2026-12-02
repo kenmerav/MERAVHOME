@@ -1085,7 +1085,7 @@ export const db = {
       const { data, error } = await supabase
         .from("material_items")
         .select(
-          "*, product:products(*), availability:procurement_item_availability(out_of_stock, notes), room:rooms!material_items_room_id_fkey(*, project:projects(id, name, client_name, status))",
+          "*, product:products(*), availability:procurement_item_availability(out_of_stock, notes, quoted_line_total), room:rooms!material_items_room_id_fkey(*, project:projects(id, name, client_name, status))",
         )
         .order("updated_at", { ascending: false })
         .order("id")
@@ -1178,7 +1178,7 @@ export const db = {
           out_of_stock: Boolean(material.availability?.out_of_stock),
           notes: material.availability?.notes ?? material.procurement_notes ?? legacy?.notes ?? null,
           updated_at: material.updated_at,
-          material,
+          material: { ...material, quoted_line_total: material.availability?.quoted_line_total ?? null },
           room_product: {
             ...roomProduct,
             product: material.product,
@@ -1196,6 +1196,7 @@ export const db = {
         };
         material?: {
           availability?: { out_of_stock: boolean; notes?: string | null } | null;
+          quoted_line_total?: number | null;
           design_accuracy_fact?: import("./designAccuracy").AccuracyOutput | null;
           client_product_name: string | null;
           category: string | null;

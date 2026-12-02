@@ -4,7 +4,7 @@ import { toast } from "sonner";
 import { db } from "@/lib/db";
 import { saveAndPrintInvoice } from "@/lib/saveAndPrintInvoice";
 import { normalizeSupabaseImageUrl, supabaseImageTransformUrl } from "@/lib/local-assets";
-import { formatMoney as formatKnownMoney, isKnownPrice, moneyValue, normalizeMoneyInput } from "@/lib/money";
+import { formatMoney as formatKnownMoney, isKnownPrice, moneyValue, normalizeMoneyInput, parseQuotedLineTotal } from "@/lib/money";
 import { invoiceQuantityInput, invoiceQuantityNumber, invoiceQuantityReady, specQuantityUnit, specQuantityUnitLabel, validSpecQuantityUnit, type SpecQuantityUnit } from "@/lib/specQuantity";
 import { supabase } from "@/integrations/supabase/client";
 import { accuracyInvoiceTerms } from "@/lib/designAccuracyProjection";
@@ -54,6 +54,7 @@ type ProcurementInvoiceItem = {
     image_url: string | null;
     quantity: number | null;
     quantity_tbd?: boolean;
+    quoted_line_total?: number | null;
     quantity_unit?: SpecQuantityUnit;
     color: string | null;
     product_url: string | null;
@@ -64,6 +65,7 @@ type ProcurementInvoiceItem = {
 
 type ProductInvoicePricing = {
   unitPrice: string;
+  quotedLineTotal?: string;
   retailUnitPrice: string;
   priceUnit: ProductPriceUnit | null;
   unitCost: string;
@@ -189,7 +191,9 @@ export function ProductInvoiceCreator({
   const invalidQuantities = draft.lines.filter((line) => line.selected && !invoiceQuantityReady(line.quantity, line.quantityUnit));
   const invalidCurrentPrices = draft.lines.filter((line) =>
     line.selected && line.sourceAvailable &&
-    (!isKnownPrice(line.unitPrice) || !priceMatchesQuantityUnit(line.priceUnit, line.quantityUnit)),
+    (line.quotedLineTotal !== undefined
+      ? !Number.isFinite(invoiceQuotedLineTotal(line.quotedLineTotal))
+      : !isKnownPrice(line.unitPrice) || !priceMatchesQuantityUnit(line.priceUnit, line.quantityUnit)),
   );
   const invalidServiceFees = totals.serviceFees.length !== draft.serviceFees.length;
   const canCreate = !!projectId && selectedCount > 0 && totals.total > 0 && invalidQuantities.length === 0 && invalidCurrentPrices.length === 0 && !invalidServiceFees && (!draft.showDesignerDiscount || discount.incomplete === 0);
@@ -582,22 +586,32 @@ export function ProductInvoiceCreator({
                           </td>
                           <td className="px-3 py-3">
                             <Input
-                              value={line.unitPrice}
+                              aria-label={`Price for ${line.name}`}
+                              value={line.quotedLineTotal ?? line.unitPrice}
                               onChange={(event) =>
-                                updateLine(line.sourceId, {
-                                  unitPrice: normalizeMoneyInput(event.target.value) ?? "",
-                                })
+                                updateLine(line.sourceId, line.quotedLineTotal !== undefined
+                                  ? { quotedLineTotal: event.target.value }
+                                  : { unitPrice: normalizeMoneyInput(event.target.value) ?? "" })
                               }
                               className="text-right"
                             />
-                            {draft.showDesignerDiscount && <label className="mt-2 block text-xs text-muted-foreground">
-                              Price basis
-                              <select aria-label={`Price basis for ${line.name}`} value={line.priceUnit ?? ""} onChange={(event) => updateLine(line.sourceId, { priceUnit: event.target.value === "unit" || event.target.value === "sq_ft" ? event.target.value : null })} className="mt-1 h-9 w-full border border-input bg-background px-2 text-xs text-ink">
+                            <label className="mt-2 block text-xs text-muted-foreground">
+                              Price is per
+                              <select aria-label={`Price basis for ${line.name}`}
+                                value={line.quotedLineTotal !== undefined ? "total" : line.priceUnit ?? ""}
+                                onChange={(event) => {
+                                  const basis = event.target.value;
+                                  updateLine(line.sourceId, basis === "total"
+                                    ? { quotedLineTotal: "" }
+                                    : { quotedLineTotal: undefined, priceUnit: productPriceUnit(basis) });
+                                }}
+                                className="mt-1 h-9 w-full border border-input bg-background px-2 text-xs text-ink">
                                 <option value="">Choose price basis</option>
                                 <option value="unit">Per unit</option>
                                 <option value="sq_ft">Per sq ft</option>
+                                <option value="total">Total</option>
                               </select>
-                            </label>}
+                            </label>
                           </td>
                           <td className="px-3 py-3">
                             <Input
@@ -796,6 +810,7 @@ export function makeProductInvoiceDraft({
       };
       const procurementPricing: ProductInvoicePricing = {
         unitPrice: normalizeMoneyInput(accuracyTerms ? accuracyTerms.unitPrice : product?.price) || "",
+        quotedLineTotal: material?.quoted_line_total?.toFixed(2),
         retailUnitPrice: normalizeMoneyInput(product?.retail_price) || "",
         priceUnit: materialPriceUnit({ ...material, product }),
         unitCost: normalizeMoneyInput(product?.unit_cost) || "",
@@ -889,6 +904,9 @@ export function copyProductInvoiceDraft(base: ProductInvoiceDraft, saved: unknow
         ? { quantity: current.quantity, quantityUnit: current.quantityUnit }
         : undefined,
       unitPrice,
+      quotedLineTotal: current && (current.quotedLineTotal || "") !== (previousPricing?.quotedLineTotal || "")
+        ? current.quotedLineTotal
+        : stringValue(row.quotedLineTotal, current?.quotedLineTotal).trim() || undefined,
       retailUnitPrice: updatedPrice("retailUnitPrice", stringValue(row.retailUnitPrice, current?.retailUnitPrice)),
       priceUnit,
       unitCost: updatedPrice("unitCost", stringValue(row.unitCost, current?.unitCost)),
@@ -929,7 +947,7 @@ function priceMatchesQuantityUnit(priceUnit: ProductPriceUnit | null, quantityUn
 export function productInvoiceTotals(draft: ProductInvoiceDraft) {
   const selected = draft.lines.filter((line) => line.selected);
   const subtotal = selected.reduce(
-    (sum, line) => sum + moneyValue(line.unitPrice) * quantityValue(line.quantity),
+    (sum, line) => sum + lineProductSubtotal(line),
     0,
   );
   const shipping = selected.reduce(
@@ -952,11 +970,17 @@ export function productInvoiceTotals(draft: ProductInvoiceDraft) {
 }
 
 function lineSubtotal(line: ProductInvoiceLine) {
-  return (moneyValue(line.unitPrice) + moneyValue(line.shipping)) * quantityValue(line.quantity);
+  return lineProductSubtotal(line) + moneyValue(line.shipping) * quantityValue(line.quantity);
 }
 
 function lineProductSubtotal(line: ProductInvoiceLine) {
+  if (line.quotedLineTotal !== undefined) return invoiceQuotedLineTotal(line.quotedLineTotal);
   return moneyValue(line.unitPrice) * quantityValue(line.quantity);
+}
+
+function invoiceQuotedLineTotal(value: string) {
+  try { return parseQuotedLineTotal(value) ?? Number.NaN; }
+  catch { return Number.NaN; }
 }
 
 function quantityValue(value: string) {
@@ -1075,7 +1099,7 @@ export function buildProductInvoiceHtml(
         </div>
       </div>
       <div class="cell center" role="cell">${escapeHtml(line.quantity)}${line.quantityUnit === "square_feet" ? " Sq Ft" : ""}</div>
-      <div class="cell right" role="cell">${formatMoney(moneyValue(line.unitPrice))}</div>
+      <div class="cell right" role="cell">${line.quotedLineTotal?.trim() ? "Quoted total" : formatMoney(moneyValue(line.unitPrice))}</div>
       <div class="cell right" role="cell">${formatMoney(lineProductSubtotal(line))}</div>
     </div>
   `).join("")}

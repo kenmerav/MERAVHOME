@@ -267,16 +267,19 @@ export type Database = {
           material_item_id: string
           out_of_stock: boolean
           notes: string | null
+          quoted_line_total: number | null
         }
         Insert: {
           material_item_id: string
           out_of_stock?: boolean
           notes?: string | null
+          quoted_line_total?: number | null
         }
         Update: {
           material_item_id?: string
           out_of_stock?: boolean
           notes?: string | null
+          quoted_line_total?: number | null
         }
         Relationships: [
           {

@@ -17,6 +17,7 @@ import {
   moneyValue,
   normalizeMoneyInput,
   procurementTotals,
+  parseQuotedLineTotal,
   type MarkupBasis,
 } from "@/lib/money";
 import { normalizeSupabaseImageUrl } from "@/lib/local-assets";
@@ -1035,6 +1036,21 @@ function ProcurementPage() {
                     </td>
                     <td className="px-3 py-3 text-xs">
                       <PricingEditor
+                        key={m?.id ?? item.id}
+                        quotedTotal={m?.quoted_line_total}
+                        onSaveQuotedTotal={m?.id ? async (value) => {
+                          const { data, error } = await supabase.from("procurement_item_availability")
+                            .upsert({ material_item_id: m.id, quoted_line_total: value })
+                            .select("quoted_line_total").single();
+                          if (error || !data) throw new Error("Could not save the line total. Please try again.");
+                          await qc.cancelQueries({ queryKey: ["procurement"], exact: true });
+                          qc.setQueryData<typeof procurementItems>(["procurement"], current => current?.map(row =>
+                            row.material?.id === m.id
+                              ? { ...row, material: { ...row.material, quoted_line_total: data.quoted_line_total } }
+                              : row,
+                          ));
+                          void qc.invalidateQueries({ queryKey: ["procurement"], exact: true });
+                        } : undefined}
                         productName={clientName}
                         retailPrice={p?.retail_price ?? ""}
                         price={p?.price ?? ""}
@@ -1293,6 +1309,8 @@ function PricingEditor({
   retailPrice,
   price,
   priceUnit,
+  quotedTotal,
+  onSaveQuotedTotal,
   unitCost,
   markupPercent,
   markupBasis,
@@ -1304,6 +1322,8 @@ function PricingEditor({
   retailPrice: string;
   price: string;
   priceUnit: ProductPriceUnit | null;
+  quotedTotal?: number | null;
+  onSaveQuotedTotal?: (amount: number | null) => Promise<void>;
   unitCost: string;
   markupPercent: number | null;
   markupBasis: MarkupBasis | null;
@@ -1323,6 +1343,8 @@ function PricingEditor({
     shipping: moneyDraft(shipping),
   }));
   const [initialDraft, setInitialDraft] = useState(draft);
+  const [useTotal, setUseTotal] = useState(quotedTotal != null);
+  const [totalPrice, setTotalPrice] = useState(quotedTotal?.toFixed(2) ?? "");
 
   useEffect(() => {
     if (!open) {
@@ -1337,8 +1359,10 @@ function PricingEditor({
       };
       setDraft(current);
       setInitialDraft(current);
+      setUseTotal(quotedTotal != null);
+      setTotalPrice(quotedTotal?.toFixed(2) ?? "");
     }
-  }, [markupBasis, markupPercent, open, price, priceUnit, retailPrice, shipping, unitCost]);
+  }, [markupBasis, markupPercent, open, price, priceUnit, quotedTotal, retailPrice, shipping, unitCost]);
 
   const calculatedClientPrice = clientPriceFromMarkup({
     retailPrice: draft.retail_price,
@@ -1350,7 +1374,15 @@ function PricingEditor({
   const save = async () => {
     setSaving(true);
     try {
-      await onSave(draft, initialDraft);
+      if (useTotal) {
+        const total = parseQuotedLineTotal(totalPrice);
+        if (total === null) throw new Error("Enter the subtotal for all boxes, before tax and shipping.");
+        if (!onSaveQuotedTotal) throw new Error("This selection does not support total pricing.");
+        await onSaveQuotedTotal(total);
+      } else {
+        await onSave(draft, initialDraft);
+        if (quotedTotal != null && onSaveQuotedTotal) await onSaveQuotedTotal(null);
+      }
       setOpen(false);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Could not save pricing. Please try again.");
@@ -1387,8 +1419,8 @@ function PricingEditor({
                 : `${markupPercent}% on ${markupBasis === "our_price" ? "Our Price" : "Retail"}`
             }
           />
-          <PricingSummary label="Price" value={price} />
-          <PricingTextSummary label="Price is per" value={priceUnit === "unit" ? "Unit / item" : priceUnit === "sq_ft" ? "Square foot" : "Not set"} />
+          <PricingSummary label="Price" value={quotedTotal == null ? price : quotedTotal.toFixed(2)} />
+          <PricingTextSummary label="Price is per" value={quotedTotal != null ? "Total" : priceUnit === "unit" ? "Unit / item" : priceUnit === "sq_ft" ? "Square foot" : "Not set"} />
           <PricingSummary label="Shipping" value={shipping} />
         </button>
       </DialogTrigger>
@@ -1398,10 +1430,36 @@ function PricingEditor({
             <div className="eyebrow mb-1">Edit Pricing</div>
             <DialogTitle className="pr-6 font-display text-lg leading-tight">{productName}</DialogTitle>
             <DialogDescription className="mt-1 text-xs text-muted-foreground">
-              These values also update the Product Catalog.
+              {useTotal ? "This total applies only to this selection." : "These values also update the Product Catalog."}
             </DialogDescription>
           </div>
           <div className="space-y-3">
+            <label className="block">
+              <span className="eyebrow mb-1.5 block">Price is per</span>
+              <select aria-label="Price is per" value={useTotal ? "total" : draft.price_unit} onChange={(event) => {
+                const basis = event.target.value;
+                if (basis === "total") {
+                  if (!totalPrice && draft.price !== initialDraft.price) setTotalPrice(draft.price);
+                  setUseTotal(true);
+                } else {
+                  setUseTotal(false);
+                  setDraft((current) => ({ ...current, price_unit: basis === "unit" || basis === "sq_ft" ? basis : "" }));
+                }
+              }} className="h-10 w-full border border-input bg-background px-3 text-sm">
+                <option value="">Choose unit</option>
+                <option value="unit">Unit / item</option>
+                <option value="sq_ft">Square foot</option>
+                {onSaveQuotedTotal && <option value="total">Total</option>}
+              </select>
+            </label>
+            {useTotal ? <>
+              <MoneyInput label="Price" value={totalPrice} onChange={setTotalPrice} />
+              <p className="text-xs text-muted-foreground">
+                Enter the retailer subtotal for all boxes, before tax and shipping.
+                Studio does not multiply it by the quantity.
+              </p>
+            </> : <>
+
             <MoneyInput
               label="Retail Price"
               value={draft.retail_price}
@@ -1453,15 +1511,7 @@ function PricingEditor({
               value={draft.shipping}
               onChange={(value) => setDraft((current) => ({ ...current, shipping: value }))}
             />
-            <label className="block">
-              <span className="eyebrow mb-1.5 block">Price is per</span>
-              <select aria-label="Price is per" value={draft.price_unit} onChange={(event) => setDraft((current) => ({ ...current, price_unit: event.target.value === "unit" || event.target.value === "sq_ft" ? event.target.value : "" }))} className="h-10 w-full border border-input bg-background px-3 text-sm">
-                <option value="">Choose unit</option>
-                <option value="unit">Unit / item</option>
-                <option value="sq_ft">Square foot</option>
-              </select>
-              <span className="mt-1 block text-xs text-muted-foreground">Changing the basis does not convert the price.</span>
-            </label>
+            </>}
           </div>
         </div>
         <div className="flex shrink-0 items-center justify-end gap-2 border-t bg-background px-4 py-3">

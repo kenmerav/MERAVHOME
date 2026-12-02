@@ -58,6 +58,16 @@ export function clientPriceFromMarkup({
   return Math.round(base * (1 + percent / 100) * 100) / 100;
 }
 
+/** Parse a manual subtotal for the entire selection, independent of its measured quantity. */
+export function parseQuotedLineTotal(raw: string): number | null {
+  if (!raw.trim()) return null;
+  if (!/^\$?\s*(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{1,2})?$/.test(raw.trim()))
+    throw new Error("Enter a nonnegative line total with at most two decimal places.");
+  const value = moneyValue(raw);
+  if (value >= 1e10) throw new Error("The line total is too large.");
+  return value;
+}
+
 export function procurementTotals(
   items: any[],
   taxRate: string | number = 0,
@@ -74,6 +84,7 @@ export function procurementTotals(
         quantity_unit?: import("./specQuantity").SpecQuantityUnit;
         selection_quantity_unit?: import("./specQuantity").SpecQuantityUnit | null;
         waste_percent?: number;
+        quoted_line_total?: number | null;
         design_accuracy_fact?: import("./designAccuracy").AccuracyOutput | null;
       } | null;
       const fact = material?.design_accuracy_fact;
@@ -99,7 +110,10 @@ export function procurementTotals(
         : (priceUnit === "sq_ft" && quantityUnit !== "square_feet") ||
           (priceUnit === "unit" && quantityUnit === "square_feet");
       const clientPrice = fact ? fact.price : product?.price;
-      const missingPrice = qty !== 0 && !isKnownPrice(clientPrice);
+      const quote = material?.quoted_line_total;
+      const hasQuote = typeof quote === "number" && isKnownPrice(quote);
+      const clientLine = hasQuote ? quote : incompatibleUnit ? Number.NaN : moneyValue(clientPrice) * qty;
+      const missingPrice = !hasQuote && qty !== 0 && !isKnownPrice(clientPrice);
       const missingCost = qty !== 0 && !isKnownPrice(product?.unit_cost);
       const retailPrice = retailPriceOrClient(product?.retail_price, clientPrice);
       const missingRetail = qty !== 0 && !isKnownPrice(retailPrice);
@@ -107,18 +121,18 @@ export function procurementTotals(
       return {
         client:
           sum.client +
-          contribution(missingPrice || incompatibleUnit ? Number.NaN : moneyValue(clientPrice) * qty),
+          contribution(missingPrice ? Number.NaN : clientLine),
         cost:
           sum.cost +
           contribution(missingCost || incompatibleUnit ? Number.NaN : moneyValue(product?.unit_cost) * qty),
         shipping: sum.shipping + contribution(moneyValue(product?.shipping) * qty),
         retail: sum.retail + contribution(missingRetail || incompatibleUnit ? Number.NaN : moneyValue(retailPrice) * qty),
-        discount: sum.discount + (comparable ? (moneyValue(retailPrice) - moneyValue(clientPrice)) * qty : 0),
+        discount: sum.discount + (comparable ? moneyValue(retailPrice) * qty - clientLine : 0),
         missingRetailPrices: sum.missingRetailPrices + (missingRetail ? 1 : 0),
         unknownQuantities: sum.unknownQuantities + (Number.isFinite(qty) ? 0 : 1),
         missingPrices: sum.missingPrices + (missingPrice ? 1 : 0),
         missingCosts: sum.missingCosts + (missingCost ? 1 : 0),
-        incompatibleUnits: sum.incompatibleUnits + (incompatibleUnit ? 1 : 0),
+        incompatibleUnits: sum.incompatibleUnits + (incompatibleUnit && !hasQuote ? 1 : 0),
       };
     },
     {
