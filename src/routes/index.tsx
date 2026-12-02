@@ -1,6 +1,6 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { ArrowRight, CheckCircle2, FileText, Plus, Search, Trash2, X } from "lucide-react";
 import { AppShell } from "@/components/AppShell";
 import { db, type ApprovalStatus, type DesignWorkflowVersion, type FinancialInvoice, type Project, type ProjectTimeline, type Room, type RoomProduct, type UserProfile } from "@/lib/db";
@@ -10,8 +10,8 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Checkbox } from "@/components/ui/checkbox";
-import { PRESET_ROOMS, templateForRoomName } from "@/lib/roomTemplates";
-import { buildClientProductName } from "@/lib/clientProductName";
+import { PRESET_ROOMS } from "@/lib/roomTemplates";
+import { newProjectRooms } from "@/lib/newProjectRooms";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { canManageStudio, canViewFinancials, isClientRole, isSharedProjectRole, isStudioTeamRole } from "@/lib/permissions";
@@ -1287,6 +1287,7 @@ function getApprovalStatus(item: Pick<RoomProduct, "approval_status" | "approved
 }
 
 export function NewProjectDialog() {
+  const projectKey = useRef<string | null>(null);
   const qc = useQueryClient();
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
@@ -1324,6 +1325,7 @@ export function NewProjectDialog() {
     setSelected(prev => prev.includes(r) ? prev.filter(x => x !== r) : [...prev, r]);
 
   const reset = () => {
+    projectKey.current = null;
     setName(""); setClient(""); setNotes(""); setSelected([]); setOthers([]); setInvoiceId(""); setTimelineId(""); setDesignWorkflow("legacy");
   };
 
@@ -1335,68 +1337,32 @@ export function NewProjectDialog() {
 
     setBusy(true);
     try {
-      const p = await db.createProject({
-        name: name.trim(),
-        client_name: client.trim(),
-        project_type: "Whole Home",
-        design_notes: notes.trim() || undefined,
-        design_workflow_version: selectedWorkflow,
+      const projectId = projectKey.current ??= crypto.randomUUID();
+      const { data: firstRoomId, error } = await supabase.rpc("create_project_with_room_pages", {
+        project_key: projectId,
+        project_name: name.trim(),
+        client: client.trim(),
+        notes: notes.trim() || null,
+        workflow: selectedWorkflow,
+        room_specs: newProjectRooms(roomNames, selectedWorkflow === "legacy"),
+        invoice_key: invoiceId || null,
+        timeline_key: timelineId || null,
       });
-      if (!p) throw new Error("Could not create project");
-      if (invoiceId) {
-        await db.attachFinancialInvoiceToProject(invoiceId, p.id);
-      }
-      if (timelineId) {
-        await db.attachProjectTimelineToProject(timelineId, p.id);
-      }
-
-      let firstRoomId = "";
-      // The legacy path keeps its existing seeded Materials checklist. Room Design V2 starts clean
-      // and creates real products only after the user gathers or adds them to the shared board.
-      for (let i = 0; i < roomNames.length; i++) {
-        const rn = roomNames[i];
-        const room = await db.createRoom({ project_id: p.id, name: rn });
-        if (!room) continue;
-        if (!firstRoomId) firstRoomId = room.id;
-        await db.updateRoom(room.id, { sort_order: i });
-        const tpl = templateForRoomName(rn);
-        if (selectedWorkflow === "legacy" && tpl.length > 0) {
-          await db.bulkInsertMaterialItems(
-            tpl.map((t, idx) => ({
-              room_id: room.id,
-              project_id: p.id,
-              item_label: t.label,
-              client_product_name: buildClientProductName(rn, t.label),
-              category: t.category,
-              is_required: true,
-              sort_order: idx,
-              cad_label: null,
-              product_url: null,
-              quantity: null,
-              color: null,
-              notes: null,
-              not_needed: false,
-              product_id: null,
-              scrape_status: "pending",
-              scrape_error: null,
-            })) as any,
-          );
-        }
-      }
+      if (error) throw error;
 
       toast.success("Project created");
       qc.invalidateQueries({ queryKey: ["projects"] });
       qc.invalidateQueries({ queryKey: ["financialInvoices", "unattached"] });
       qc.invalidateQueries({ queryKey: ["financialInvoices", "all"] });
-      qc.invalidateQueries({ queryKey: ["financialInvoices", p.id] });
+      qc.invalidateQueries({ queryKey: ["financialInvoices", projectId] });
       qc.invalidateQueries({ queryKey: ["projectTimelines", "unattached"] });
-      qc.invalidateQueries({ queryKey: ["projectTimelines", p.id] });
+      qc.invalidateQueries({ queryKey: ["projectTimelines", projectId] });
       setOpen(false);
       reset();
       if (selectedWorkflow === "room_design_v2" && firstRoomId) {
         await navigate({
           to: "/projects/$id/room-design",
-          params: { id: p.id },
+          params: { id: projectId },
           search: { roomId: firstRoomId, manualBoard: undefined, stage: undefined },
         });
       }

@@ -1066,6 +1066,19 @@ export type Database = {
       [_ in never]: never
     }
     Functions: {
+      create_project_with_room_pages: {
+        Args: {
+          project_key: string
+          project_name: string
+          client: string
+          notes: string | null
+          workflow: string
+          room_specs: Json
+          invoice_key?: string | null
+          timeline_key?: string | null
+        }
+        Returns: string
+      }
       save_extension_room_and_board: {
         Args: {
           p_project_id: string
