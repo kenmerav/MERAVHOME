@@ -1,5 +1,5 @@
 import type { Product } from "@/lib/db";
-import { clientPriceFromMarkup, normalizeMoneyInput, type MarkupBasis } from "@/lib/money";
+import { clientPriceFromMarkup, normalizeMoneyInput, parseQuotedLineTotal, type MarkupBasis, type QuotedPricing } from "@/lib/money";
 import { productPriceUnit, type ProductPriceUnit } from "@/lib/productPriceUnit";
 
 export type ProductPricingDraft = {
@@ -99,4 +99,22 @@ export function productPricingPatch(
   if (values.markup_percent !== initial.markup_percent && markup != null)
     changed.markup_basis = values.markup_basis;
   return changed;
+}
+
+/** Use the same markup rules as rate pricing, but keep the quote project-specific. */
+export function quotedPricingPatch(draft: ProductPricingDraft): { total: number; pricing: QuotedPricing } {
+  const patch = productPricingPatch({ ...draft, price_unit: undefined });
+  const amount = (value: string | null | undefined) => parseQuotedLineTotal(value ?? "");
+  const total = amount(patch.price);
+  if (total === null) throw new Error("Enter a price or a retail or cost total.");
+  return {
+    total,
+    pricing: {
+      retail: amount(patch.retail_price),
+      cost: amount(patch.unit_cost),
+      shipping: amount(patch.shipping),
+      markupPercent: patch.markup_percent ?? null,
+      markupBasis: patch.markup_basis ?? draft.markup_basis,
+    },
+  };
 }

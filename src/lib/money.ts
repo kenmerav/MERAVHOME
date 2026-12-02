@@ -68,6 +68,14 @@ export function parseQuotedLineTotal(raw: string): number | null {
   return value;
 }
 
+export type QuotedPricing = {
+  retail: number | null;
+  cost: number | null;
+  shipping: number | null;
+  markupPercent: number | null;
+  markupBasis: MarkupBasis;
+};
+
 export function procurementTotals(
   items: any[],
   taxRate: string | number = 0,
@@ -85,6 +93,7 @@ export function procurementTotals(
         selection_quantity_unit?: import("./specQuantity").SpecQuantityUnit | null;
         waste_percent?: number;
         quoted_line_total?: number | null;
+        quoted_line_pricing?: QuotedPricing | null;
         design_accuracy_fact?: import("./designAccuracy").AccuracyOutput | null;
       } | null;
       const fact = material?.design_accuracy_fact;
@@ -114,20 +123,27 @@ export function procurementTotals(
       const hasQuote = typeof quote === "number" && isKnownPrice(quote);
       const clientLine = hasQuote ? quote : incompatibleUnit ? Number.NaN : moneyValue(clientPrice) * qty;
       const missingPrice = !hasQuote && qty !== 0 && !isKnownPrice(clientPrice);
-      const missingCost = qty !== 0 && !isKnownPrice(product?.unit_cost);
-      const retailPrice = retailPriceOrClient(product?.retail_price, clientPrice);
-      const missingRetail = qty !== 0 && !isKnownPrice(retailPrice);
-      const comparable = Number.isFinite(qty) && !incompatibleUnit && !missingPrice && !missingRetail;
+      const quotedPricing = hasQuote ? material?.quoted_line_pricing : null;
+      const priceMultiplier = quotedPricing ? 1 : qty;
+      const cost = quotedPricing ? quotedPricing.cost : product?.unit_cost;
+      const shipping = quotedPricing ? quotedPricing.shipping : product?.shipping;
+      const retailPrice = quotedPricing
+        ? retailPriceOrClient(quotedPricing.retail, quote)
+        : retailPriceOrClient(product?.retail_price, clientPrice);
+      const missingCost = priceMultiplier !== 0 && !isKnownPrice(cost);
+      const missingRetail = priceMultiplier !== 0 && !isKnownPrice(retailPrice);
+      const invalidRate = !quotedPricing && incompatibleUnit;
+      const comparable = Number.isFinite(priceMultiplier) && !invalidRate && !missingPrice && !missingRetail;
       return {
         client:
           sum.client +
           contribution(missingPrice ? Number.NaN : clientLine),
         cost:
           sum.cost +
-          contribution(missingCost || incompatibleUnit ? Number.NaN : moneyValue(product?.unit_cost) * qty),
-        shipping: sum.shipping + contribution(moneyValue(product?.shipping) * qty),
-        retail: sum.retail + contribution(missingRetail || incompatibleUnit ? Number.NaN : moneyValue(retailPrice) * qty),
-        discount: sum.discount + (comparable ? moneyValue(retailPrice) * qty - clientLine : 0),
+          contribution(missingCost || invalidRate ? Number.NaN : moneyValue(cost) * priceMultiplier),
+        shipping: sum.shipping + contribution(moneyValue(shipping) * priceMultiplier),
+        retail: sum.retail + contribution(missingRetail || invalidRate ? Number.NaN : moneyValue(retailPrice) * priceMultiplier),
+        discount: sum.discount + (comparable ? moneyValue(retailPrice) * priceMultiplier - clientLine : 0),
         missingRetailPrices: sum.missingRetailPrices + (missingRetail ? 1 : 0),
         unknownQuantities: sum.unknownQuantities + (Number.isFinite(qty) ? 0 : 1),
         missingPrices: sum.missingPrices + (missingPrice ? 1 : 0),

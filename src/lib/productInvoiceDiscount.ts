@@ -8,6 +8,7 @@ export type DiscountInvoiceLine = {
   quantityUnit: SpecQuantityUnit;
   unitPrice: string;
   quotedLineTotal?: string;
+  quotedAmounts?: boolean;
   retailUnitPrice: string;
   priceUnit: ProductPriceUnit | null;
 };
@@ -23,7 +24,7 @@ export function productInvoiceDiscountLineIssues(line: DiscountInvoiceLine): str
   const unitsMatch = line.priceUnit === "sq_ft"
     ? line.quantityUnit === "square_feet"
     : line.priceUnit === "unit" && line.quantityUnit !== "square_feet";
-  if (!unitsMatch && (!fixed || line.retailUnitPrice.trim())) issues.push("price and quantity units need review");
+  if (!unitsMatch && (!fixed || (!line.quotedAmounts && line.retailUnitPrice.trim()))) issues.push("price and quantity units need review");
   return issues;
 }
 
@@ -41,7 +42,7 @@ export function productInvoiceDiscount(lines: readonly DiscountInvoiceLine[]) {
     }
     const fixed = line.quotedLineTotal?.trim();
     const clientTotal = fixed ? moneyValue(fixed) : moneyValue(line.unitPrice) * qty;
-    const retailTotal = fixed && !line.retailUnitPrice.trim() ? clientTotal : moneyValue(retailValue) * qty;
+    const retailTotal = fixed && !line.retailUnitPrice.trim() ? clientTotal : moneyValue(retailValue) * (line.quotedAmounts ? 1 : qty);
     retail += retailTotal;
     discount += retailTotal - clientTotal;
   }

@@ -5,7 +5,7 @@ import type { ReactNode } from "react";
 import { AppShell } from "@/components/AppShell";
 import { db, type FinancialInvoice, type Product, type ProcurementItem } from "@/lib/db";
 import { saveMaterialProductDetails } from "@/lib/materialProductEdit";
-import { productPricingPatch, type ProductPricingDraft } from "@/lib/productPricingEdit";
+import { productPricingPatch, quotedPricingPatch, type ProductPricingDraft } from "@/lib/productPricingEdit";
 import { materialPriceUnit, type ProductPriceUnit } from "@/lib/productPriceUnit";
 import { AlertTriangle, Check, ChevronDown, DollarSign, ExternalLink, LoaderCircle } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -17,7 +17,7 @@ import {
   moneyValue,
   normalizeMoneyInput,
   procurementTotals,
-  parseQuotedLineTotal,
+  type QuotedPricing,
   type MarkupBasis,
 } from "@/lib/money";
 import { normalizeSupabaseImageUrl } from "@/lib/local-assets";
@@ -1038,15 +1038,16 @@ function ProcurementPage() {
                       <PricingEditor
                         key={m?.id ?? item.id}
                         quotedTotal={m?.quoted_line_total}
-                        onSaveQuotedTotal={m?.id ? async (value) => {
+                        quotedPricing={m?.quoted_line_pricing}
+                        onSaveQuotedTotal={m?.id ? async (value, pricing) => {
                           const { data, error } = await supabase.from("procurement_item_availability")
-                            .upsert({ material_item_id: m.id, quoted_line_total: value })
+                            .upsert({ material_item_id: m.id, quoted_line_total: value, quoted_line_pricing: pricing })
                             .select("quoted_line_total").single();
                           if (error || !data) throw new Error("Could not save the line total. Please try again.");
                           await qc.cancelQueries({ queryKey: ["procurement"], exact: true });
                           qc.setQueryData<typeof procurementItems>(["procurement"], current => current?.map(row =>
                             row.material?.id === m.id
-                              ? { ...row, material: { ...row.material, quoted_line_total: data.quoted_line_total } }
+                              ? { ...row, material: { ...row.material, quoted_line_total: data.quoted_line_total, quoted_line_pricing: pricing } }
                               : row,
                           ));
                           void qc.invalidateQueries({ queryKey: ["procurement"], exact: true });
@@ -1310,6 +1311,7 @@ function PricingEditor({
   price,
   priceUnit,
   quotedTotal,
+  quotedPricing,
   onSaveQuotedTotal,
   unitCost,
   markupPercent,
@@ -1323,7 +1325,8 @@ function PricingEditor({
   price: string;
   priceUnit: ProductPriceUnit | null;
   quotedTotal?: number | null;
-  onSaveQuotedTotal?: (amount: number | null) => Promise<void>;
+  quotedPricing?: QuotedPricing | null;
+  onSaveQuotedTotal?: (amount: number | null, pricing: QuotedPricing | null) => Promise<void>;
   unitCost: string;
   markupPercent: number | null;
   markupBasis: MarkupBasis | null;
@@ -1344,7 +1347,17 @@ function PricingEditor({
   }));
   const [initialDraft, setInitialDraft] = useState(draft);
   const [useTotal, setUseTotal] = useState(quotedTotal != null);
-  const [totalPrice, setTotalPrice] = useState(quotedTotal?.toFixed(2) ?? "");
+  const quoteDraft = (): ProductPricingDraft => ({
+    price: quotedTotal?.toFixed(2) ?? "",
+    retail_price: quotedPricing?.retail?.toFixed(2) ?? "",
+    unit_cost: quotedPricing?.cost?.toFixed(2) ?? "",
+    shipping: quotedPricing?.shipping?.toFixed(2) ?? "",
+    markup_percent: quotedPricing?.markupPercent?.toString() ?? "",
+    markup_basis: quotedPricing?.markupBasis ?? "retail_price",
+  });
+  const [totalDraft, setTotalDraft] = useState(quoteDraft);
+  const activeDraft = useTotal ? totalDraft : draft;
+  const setActiveDraft = useTotal ? setTotalDraft : setDraft;
 
   useEffect(() => {
     if (!open) {
@@ -1360,28 +1373,27 @@ function PricingEditor({
       setDraft(current);
       setInitialDraft(current);
       setUseTotal(quotedTotal != null);
-      setTotalPrice(quotedTotal?.toFixed(2) ?? "");
+      setTotalDraft(quoteDraft());
     }
-  }, [markupBasis, markupPercent, open, price, priceUnit, quotedTotal, retailPrice, shipping, unitCost]);
+  }, [markupBasis, markupPercent, open, price, priceUnit, quotedTotal, quotedPricing, retailPrice, shipping, unitCost]);
 
   const calculatedClientPrice = clientPriceFromMarkup({
-    retailPrice: draft.retail_price,
-    ourPrice: draft.unit_cost,
-    markupPercent: draft.markup_percent,
-    markupBasis: draft.markup_basis,
+    retailPrice: activeDraft.retail_price,
+    ourPrice: activeDraft.unit_cost,
+    markupPercent: activeDraft.markup_percent,
+    markupBasis: activeDraft.markup_basis,
   });
 
   const save = async () => {
     setSaving(true);
     try {
       if (useTotal) {
-        const total = parseQuotedLineTotal(totalPrice);
-        if (total === null) throw new Error("Enter the subtotal for all boxes, before tax and shipping.");
+        const { total, pricing } = quotedPricingPatch(totalDraft);
         if (!onSaveQuotedTotal) throw new Error("This selection does not support total pricing.");
-        await onSaveQuotedTotal(total);
+        await onSaveQuotedTotal(total, pricing);
       } else {
         await onSave(draft, initialDraft);
-        if (quotedTotal != null && onSaveQuotedTotal) await onSaveQuotedTotal(null);
+        if (quotedTotal != null && onSaveQuotedTotal) await onSaveQuotedTotal(null, null);
       }
       setOpen(false);
     } catch (error) {
@@ -1408,20 +1420,20 @@ function PricingEditor({
           </span>
           <PricingSummary
             label="Retail"
-            value={retailPrice || (markupPercent == null ? price : "")}
+            value={quotedTotal != null ? quotedPricing?.retail?.toFixed(2) ?? "" : retailPrice || (markupPercent == null ? price : "")}
           />
-          <PricingSummary label="Our Price" value={unitCost} />
+          <PricingSummary label="Our Price" value={quotedTotal != null ? quotedPricing?.cost?.toFixed(2) ?? "" : unitCost} />
           <PricingTextSummary
             label="Markup"
             value={
-              markupPercent == null
+              quotedTotal != null ? quotedPricing?.markupPercent == null ? "—" : `${quotedPricing.markupPercent}% on ${quotedPricing.markupBasis === "our_price" ? "Our Price" : "Retail"}` : markupPercent == null
                 ? "—"
                 : `${markupPercent}% on ${markupBasis === "our_price" ? "Our Price" : "Retail"}`
             }
           />
           <PricingSummary label="Price" value={quotedTotal == null ? price : quotedTotal.toFixed(2)} />
           <PricingTextSummary label="Price is per" value={quotedTotal != null ? "Total" : priceUnit === "unit" ? "Unit / item" : priceUnit === "sq_ft" ? "Square foot" : "Not set"} />
-          <PricingSummary label="Shipping" value={shipping} />
+          <PricingSummary label="Shipping" value={quotedPricing ? quotedPricing.shipping?.toFixed(2) ?? "" : shipping} />
         </button>
       </DialogTrigger>
       <DialogContent className="flex max-h-[calc(100dvh-1rem)] w-[calc(100%-1rem)] max-w-md flex-col gap-0 overflow-hidden p-0">
@@ -1439,7 +1451,13 @@ function PricingEditor({
               <select aria-label="Price is per" value={useTotal ? "total" : draft.price_unit} onChange={(event) => {
                 const basis = event.target.value;
                 if (basis === "total") {
-                  if (!totalPrice && draft.price !== initialDraft.price) setTotalPrice(draft.price);
+                  if (quotedTotal == null && !totalDraft.price && !totalDraft.retail_price && !totalDraft.unit_cost) {
+                    setTotalDraft((current) => ({
+                      ...current,
+                      ...Object.fromEntries((["price", "retail_price", "unit_cost", "markup_percent", "markup_basis", "shipping"] as const)
+                        .filter(key => draft[key] !== initialDraft[key]).map(key => [key, draft[key]])),
+                    }));
+                  }
                   setUseTotal(true);
                 } else {
                   setUseTotal(false);
@@ -1452,30 +1470,25 @@ function PricingEditor({
                 {onSaveQuotedTotal && <option value="total">Total</option>}
               </select>
             </label>
-            {useTotal ? <>
-              <MoneyInput label="Price" value={totalPrice} onChange={setTotalPrice} />
-              <p className="text-xs text-muted-foreground">
-                Enter the retailer subtotal for all boxes, before tax and shipping.
-                Studio does not multiply it by the quantity.
-              </p>
-            </> : <>
-
+            {useTotal && <p className="text-xs text-muted-foreground">
+              Enter totals for all boxes. Studio uses these amounts once, without changing the quantity.
+            </p>}
             <MoneyInput
               label="Retail Price"
-              value={draft.retail_price}
-              onChange={(value) => setDraft((current) => ({ ...current, retail_price: value }))}
+              value={activeDraft.retail_price}
+              onChange={(value) => setActiveDraft((current) => ({ ...current, retail_price: value }))}
             />
             <MoneyInput
               label="Our Price"
-              value={draft.unit_cost}
-              onChange={(value) => setDraft((current) => ({ ...current, unit_cost: value }))}
+              value={activeDraft.unit_cost}
+              onChange={(value) => setActiveDraft((current) => ({ ...current, unit_cost: value }))}
             />
             <label className="block">
               <span className="eyebrow mb-1.5 block">Markup Based On</span>
               <select
-                value={draft.markup_basis}
+                value={activeDraft.markup_basis}
                 onChange={(event) =>
-                  setDraft((current) => ({
+                  setActiveDraft((current) => ({
                     ...current,
                     markup_basis: event.target.value as MarkupBasis,
                   }))
@@ -1488,11 +1501,11 @@ function PricingEditor({
             </label>
             <PercentInput
               label="Markup"
-              value={draft.markup_percent}
-              onChange={(value) => setDraft((current) => ({ ...current, markup_percent: value }))}
+              value={activeDraft.markup_percent}
+              onChange={(value) => setActiveDraft((current) => ({ ...current, markup_percent: value }))}
             />
             {calculatedClientPrice == null ? (
-              <MoneyInput label="Price" value={draft.price} onChange={(value) => setDraft((current) => ({ ...current, price: value }))} />
+              <MoneyInput label="Price" value={activeDraft.price} onChange={(value) => setActiveDraft((current) => ({ ...current, price: value }))} />
             ) : <div className="border border-border bg-bone/40 px-3 py-2.5">
               <div className="eyebrow mb-1">Price</div>
               <div className="font-display text-xl">
@@ -1503,15 +1516,14 @@ function PricingEditor({
               <p className="mt-1 text-[11px] leading-4 text-muted-foreground">
                 {calculatedClientPrice == null
                   ? "Enter the selected base price and a markup to calculate a new client price."
-                  : `Calculated from ${draft.markup_basis === "our_price" ? "Our Price" : "Retail Price"}.`}
+                  : `Calculated from ${activeDraft.markup_basis === "our_price" ? "Our Price" : "Retail Price"}.`}
               </p>
             </div>}
             <MoneyInput
               label="Shipping"
-              value={draft.shipping}
-              onChange={(value) => setDraft((current) => ({ ...current, shipping: value }))}
+              value={activeDraft.shipping}
+              onChange={(value) => setActiveDraft((current) => ({ ...current, shipping: value }))}
             />
-            </>}
           </div>
         </div>
         <div className="flex shrink-0 items-center justify-end gap-2 border-t bg-background px-4 py-3">
@@ -1984,7 +1996,7 @@ function productInvoiceFromFinancialInvoice(
       sortDate: invoice.invoice_date || invoice.created_at || "",
       sourceIds,
       sourceLineCount: selectedLines.length,
-      costLines: selectedLines.map((line) => ({ unitCost: line?.unitCost, quantity: line?.quantity })),
+      costLines: selectedLines.map((line) => ({ unitCost: line?.unitCost, quantity: line?.quantity, quotedAmounts: line?.quotedAmounts === true })),
       sourceDraft: parsed.draft,
     };
   } catch {

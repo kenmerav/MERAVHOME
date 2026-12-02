@@ -4,6 +4,7 @@ import { invoiceQuantityNumber } from "./specQuantity";
 export type ProductInvoiceCostLine = {
   quantity?: unknown;
   unitCost?: unknown;
+  quotedAmounts?: boolean;
 };
 
 export type ProductInvoiceFee = {
@@ -52,7 +53,7 @@ export function productInvoiceProfit({
       missingProducts++;
       continue;
     }
-    productCostTotal += moneyValue(line.unitCost as string | number) * quantity;
+    productCostTotal += moneyValue(line.unitCost as string | number) * (line.quotedAmounts ? 1 : quantity);
   }
   const shippingCost = costs?.shipping_cost ?? null;
   let feeCostTotal = 0;

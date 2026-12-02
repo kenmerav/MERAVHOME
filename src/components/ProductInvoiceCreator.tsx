@@ -4,7 +4,7 @@ import { toast } from "sonner";
 import { db } from "@/lib/db";
 import { saveAndPrintInvoice } from "@/lib/saveAndPrintInvoice";
 import { normalizeSupabaseImageUrl, supabaseImageTransformUrl } from "@/lib/local-assets";
-import { formatMoney as formatKnownMoney, isKnownPrice, moneyValue, normalizeMoneyInput, parseQuotedLineTotal } from "@/lib/money";
+import { formatMoney as formatKnownMoney, isKnownPrice, moneyValue, normalizeMoneyInput, parseQuotedLineTotal, type QuotedPricing } from "@/lib/money";
 import { invoiceQuantityInput, invoiceQuantityNumber, invoiceQuantityReady, specQuantityUnit, specQuantityUnitLabel, validSpecQuantityUnit, type SpecQuantityUnit } from "@/lib/specQuantity";
 import { supabase } from "@/integrations/supabase/client";
 import { accuracyInvoiceTerms } from "@/lib/designAccuracyProjection";
@@ -55,6 +55,7 @@ type ProcurementInvoiceItem = {
     quantity: number | null;
     quantity_tbd?: boolean;
     quoted_line_total?: number | null;
+    quoted_line_pricing?: QuotedPricing | null;
     quantity_unit?: SpecQuantityUnit;
     color: string | null;
     product_url: string | null;
@@ -66,6 +67,7 @@ type ProcurementInvoiceItem = {
 type ProductInvoicePricing = {
   unitPrice: string;
   quotedLineTotal?: string;
+  quotedAmounts?: boolean;
   retailUnitPrice: string;
   priceUnit: ProductPriceUnit | null;
   unitCost: string;
@@ -603,7 +605,7 @@ export function ProductInvoiceCreator({
                                   const basis = event.target.value;
                                   updateLine(line.sourceId, basis === "total"
                                     ? { quotedLineTotal: "" }
-                                    : { quotedLineTotal: undefined, priceUnit: productPriceUnit(basis) });
+                                    : { quotedLineTotal: undefined, priceUnit: productPriceUnit(basis), ...(line.quotedAmounts ? { quotedAmounts: false, retailUnitPrice: "", unitCost: "", shipping: "" } : {}) });
                                 }}
                                 className="mt-1 h-9 w-full border border-input bg-background px-2 text-xs text-ink">
                                 <option value="">Choose price basis</option>
@@ -808,13 +810,16 @@ export function makeProductInvoiceDraft({
         quantity: accuracyTerms?.quantity ?? invoiceQuantityInput(material),
         quantityUnit: accuracyTerms?.quantityUnit ?? specQuantityUnit(material ?? { quantity: null }),
       };
+      const quote = material?.quoted_line_total != null ? material.quoted_line_pricing : null;
+      const quotedAmount = (value: number | null) => value == null ? "" : value.toFixed(2);
       const procurementPricing: ProductInvoicePricing = {
         unitPrice: normalizeMoneyInput(accuracyTerms ? accuracyTerms.unitPrice : product?.price) || "",
         quotedLineTotal: material?.quoted_line_total?.toFixed(2),
-        retailUnitPrice: normalizeMoneyInput(product?.retail_price) || "",
+        quotedAmounts: Boolean(quote),
+        retailUnitPrice: quote ? quotedAmount(quote.retail) : normalizeMoneyInput(product?.retail_price) || "",
         priceUnit: materialPriceUnit({ ...material, product }),
-        unitCost: normalizeMoneyInput(product?.unit_cost) || "",
-        shipping: normalizeMoneyInput(product?.shipping) || "",
+        unitCost: quote ? quotedAmount(quote.cost) : normalizeMoneyInput(product?.unit_cost) || "",
+        shipping: quote ? quotedAmount(quote.shipping) : normalizeMoneyInput(product?.shipping) || "",
       };
       return {
         sourceId: item.id,
@@ -907,6 +912,7 @@ export function copyProductInvoiceDraft(base: ProductInvoiceDraft, saved: unknow
       quotedLineTotal: current && (current.quotedLineTotal || "") !== (previousPricing?.quotedLineTotal || "")
         ? current.quotedLineTotal
         : stringValue(row.quotedLineTotal, current?.quotedLineTotal).trim() || undefined,
+      quotedAmounts: updatedPrice("quotedAmounts", row.quotedAmounts === true),
       retailUnitPrice: updatedPrice("retailUnitPrice", stringValue(row.retailUnitPrice, current?.retailUnitPrice)),
       priceUnit,
       unitCost: updatedPrice("unitCost", stringValue(row.unitCost, current?.unitCost)),
@@ -951,7 +957,7 @@ export function productInvoiceTotals(draft: ProductInvoiceDraft) {
     0,
   );
   const shipping = selected.reduce(
-    (sum, line) => sum + moneyValue(line.shipping) * quantityValue(line.quantity),
+    (sum, line) => sum + lineShipping(line),
     0,
   );
   const serviceFees = draft.serviceFees.flatMap((fee) => {
@@ -970,7 +976,11 @@ export function productInvoiceTotals(draft: ProductInvoiceDraft) {
 }
 
 function lineSubtotal(line: ProductInvoiceLine) {
-  return lineProductSubtotal(line) + moneyValue(line.shipping) * quantityValue(line.quantity);
+  return lineProductSubtotal(line) + lineShipping(line);
+}
+
+function lineShipping(line: ProductInvoiceLine) {
+  return moneyValue(line.shipping) * (line.quotedAmounts ? 1 : quantityValue(line.quantity));
 }
 
 function lineProductSubtotal(line: ProductInvoiceLine) {
