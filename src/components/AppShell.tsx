@@ -37,6 +37,7 @@ import {
   canViewProductCatalog,
   isClientRole,
   isSharedProjectRole,
+  isStudioTeamRole,
 } from "@/lib/permissions";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 
@@ -44,6 +45,7 @@ type NavItem = { to: string; label: string; icon: typeof LayoutDashboard; exact?
 const nav: NavItem[] = [
   { to: "/", label: "Dashboard", icon: LayoutDashboard, exact: true },
   { to: "/construction-uploads", label: "Document Uploads", icon: FileText },
+  { to: "/project-management", label: "Project Calendar", icon: CalendarDays },
   { to: "/projects", label: "Projects", icon: FolderOpen },
   { to: "/catalog", label: "Product Catalog", icon: Library },
   { to: "/presentations", label: "Presentation Boards", icon: LayoutTemplate },
@@ -445,6 +447,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         </div>
         <nav className={cn("flex-1 space-y-0.5", desktopCollapsed ? "px-2" : "px-3")}>
           {nav.map(({ to, label, icon: Icon, exact }) => {
+            if (to === "/project-management" && !(profile?.is_active && isStudioTeamRole(profile.role))) return null;
             if (to === "/users" && !canManageStudio(profile)) return null;
             if (to === "/construction-uploads" && !canUseEaWorkspace(profile)) return null;
             if (to === "/catalog" && !canViewProductCatalog(profile)) return null;
@@ -518,7 +521,8 @@ export function AppShell({ children }: { children: ReactNode }) {
         <div className="studio-mobile-menu lg:hidden fixed inset-x-0 top-14 z-40 max-h-[calc(100vh-3.5rem)] overflow-y-auto border-b border-border bg-background/98 px-5 py-5 shadow-sm print:hidden">
           <nav className="grid grid-cols-1 gap-1">
             {nav.map(({ to, label, icon: Icon, exact }) => {
-              if (to === "/users" && !canManageStudio(profile)) return null;
+              if (to === "/project-management" && !(profile?.is_active && isStudioTeamRole(profile.role))) return null;
+            if (to === "/users" && !canManageStudio(profile)) return null;
               if (to === "/construction-uploads" && !canUseEaWorkspace(profile)) return null;
               if (to === "/catalog" && !canViewProductCatalog(profile)) return null;
               if (to === "/procurement" && !canViewProcurement(profile)) return null;

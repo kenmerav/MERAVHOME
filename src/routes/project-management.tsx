@@ -1,4 +1,5 @@
-import { createFileRoute, redirect } from "@tanstack/react-router";
+import { createFileRoute } from "@tanstack/react-router";
+import { SharedProjectCalendar } from "@/components/SharedProjectCalendar";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import {
@@ -45,11 +46,8 @@ import {
 import { toast } from "sonner";
 
 export const Route = createFileRoute("/project-management")({
-  head: () => ({ meta: [{ title: "Project Command Center - MERAV Studio" }] }),
-  beforeLoad: () => {
-    throw redirect({ to: "/ea-desk" });
-  },
-  component: ProjectManagementPage,
+  head: () => ({ meta: [{ title: "Project calendar - MERAV Studio" }] }),
+  component: () => <AppShell><SharedProjectCalendar /></AppShell>,
 });
 
 type CommandTab = "portfolio" | "my-work" | "tasks" | "workload" | "setup" | "marvin";
