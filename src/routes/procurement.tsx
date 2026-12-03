@@ -6,6 +6,7 @@ import { AppShell } from "@/components/AppShell";
 import { db, type FinancialInvoice, type Product, type ProcurementItem } from "@/lib/db";
 import { saveMaterialProductDetails } from "@/lib/materialProductEdit";
 import { productPricingPatch, quotedPricingPatch, type ProductPricingDraft } from "@/lib/productPricingEdit";
+import { procurementMarkupTargets, procurementMarkupPlan } from "@/lib/procurementBulkMarkup";
 import { materialPriceUnit, type ProductPriceUnit } from "@/lib/productPriceUnit";
 import { AlertTriangle, Check, ChevronDown, DollarSign, ExternalLink, LoaderCircle } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -15,7 +16,6 @@ import {
   clientPriceFromMarkup,
   formatMoney,
   moneyValue,
-  normalizeMoneyInput,
   procurementTotals,
   type QuotedPricing,
   type MarkupBasis,
@@ -303,14 +303,7 @@ function ProcurementPage() {
     ],
   );
 
-  const visibleProducts = useMemo(() => {
-    const productsById = new Map<string, Product>();
-    visibleItems.forEach((item) => {
-      const product = item.room_product?.product;
-      if (product?.id) productsById.set(product.id, product);
-    });
-    return Array.from(productsById.values());
-  }, [visibleItems]);
+  const markupTargets = useMemo(() => procurementMarkupTargets(visibleItems), [visibleItems]);
 
   const toggle = async (
     materialItemId: string,
@@ -429,75 +422,51 @@ function ProcurementPage() {
   };
 
   const applyBulkMarkup = async (markupBasis: MarkupBasis, markupPercent: number) => {
-    const updates = visibleProducts.flatMap((product) => {
-      const retailPrice =
-        product.retail_price || (product.markup_percent == null ? product.price : null);
-      const clientPrice = clientPriceFromMarkup({
-        retailPrice,
-        ourPrice: product.unit_cost,
-        markupPercent,
-        markupBasis,
-      });
-
-      if (clientPrice == null) return [];
-
-      return [
-        {
-          product,
-          patch: {
-            markup_percent: markupPercent,
-            markup_basis: markupBasis,
-            price: normalizeMoneyInput(clientPrice.toFixed(2)),
-            ...(markupBasis === "retail_price" && !product.retail_price && retailPrice
-              ? { retail_price: normalizeMoneyInput(retailPrice) }
-              : {}),
-          },
-        },
-      ];
-    });
-
+    const updates = procurementMarkupPlan(markupTargets, markupBasis, markupPercent);
+    const catalogUpdates = new Map(updates.flatMap(update => update.kind === "catalog" ? [[update.id, update] as const] : []));
+    let updated = 0;
     let decisionsUpdated = 0;
     try {
-    for (const item of visibleItems) {
-      if (!item.material?.design_accuracy_fact) continue;
-      const update = updates.find(({ product }) => product.id === item.room_product?.product?.id);
-      if (update) {
-        await syncDecisionPrice(item, update.patch.price);
-        decisionsUpdated++;
+      for (const item of visibleItems) {
+        if (!item.material?.design_accuracy_fact || item.material.quoted_line_total != null) continue;
+        const update = catalogUpdates.get(item.room_product?.product?.id ?? "");
+        if (update) {
+          await syncDecisionPrice(item, update.patch.price);
+          decisionsUpdated++;
+        }
       }
-    }
-    for (let start = 0; start < updates.length; start += 20) {
-      const chunk = updates.slice(start, start + 20);
-      await Promise.all(
-        chunk.map(async ({ product, patch }) => {
-          const saved = await db.updateProduct(product.id, patch);
-          if (!saved) throw new Error(`Could not update ${product.name}.`);
-        }),
-      );
-    }
+      for (let start = 0; start < updates.length; start += 20) {
+        const results = await Promise.allSettled(updates.slice(start, start + 20).map(async update => {
+          if (update.kind === "total") {
+            const { data, error } = await supabase.from("procurement_item_availability")
+              .update({ quoted_line_total: update.total, quoted_line_pricing: update.pricing })
+              .eq("material_item_id", update.id)
+              .eq("quoted_line_total", update.previousTotal)
+              .select("quoted_line_total").maybeSingle();
+            if (error || data?.quoted_line_total !== update.total) throw new Error(`Could not save Total pricing for ${update.name}.`);
+          } else if (!await db.updateProduct(update.id, update.patch)) {
+            throw new Error(`Could not update ${update.name}.`);
+          }
+        }));
+        updated += results.filter(result => result.status === "fulfilled").length;
+        const failed = results.find(result => result.status === "rejected");
+        if (failed) throw failed.reason;
+      }
     } catch (error) {
-      if (decisionsUpdated) throw new Error("Some Room Design prices were saved before the update stopped. Refresh and review prices before retrying.");
+      if (updated || decisionsUpdated) throw new Error("Some prices were saved before the update stopped. Refresh and review prices before retrying.");
       throw error;
     } finally {
       await Promise.all([
         qc.invalidateQueries({ queryKey: ["procurement"] }),
         qc.invalidateQueries({ queryKey: ["materialItems"] }),
-      ]);
-    }
-
-    if (updates.length > 0) {
-      await Promise.all([
-        qc.invalidateQueries({ queryKey: ["procurement"] }),
         qc.invalidateQueries({ queryKey: ["catalog"] }),
+        qc.invalidateQueries({ queryKey: ["products"] }),
         qc.invalidateQueries({ queryKey: ["product"] }),
       ]);
     }
-    if (decisionsUpdated) toast.info("Room Design prices changed. Confirm them in Room Design before ordering.");
 
-    return {
-      updated: updates.length,
-      skipped: visibleProducts.length - updates.length,
-    };
+    if (decisionsUpdated) toast.info("Room Design prices changed. Confirm them in Room Design before ordering.");
+    return { updated, skipped: markupTargets.length - updates.length };
   };
 
   const updateProductText = async (
@@ -780,7 +749,7 @@ function ProcurementPage() {
           )}
           <div className="w-full sm:w-auto">
             <label className="eyebrow block mb-2">Bulk Pricing</label>
-            <BulkMarkupEditor products={visibleProducts} onApply={applyBulkMarkup} />
+            <BulkMarkupEditor targets={markupTargets} onApply={applyBulkMarkup} />
           </div>
           <div className="w-full sm:w-auto sm:ml-auto">
             <label className="eyebrow block mb-2">Invoice</label>
@@ -1129,10 +1098,10 @@ function ProcurementPage() {
 }
 
 function BulkMarkupEditor({
-  products,
+  targets,
   onApply,
 }: {
-  products: Product[];
+  targets: ReturnType<typeof procurementMarkupTargets>;
   onApply: (
     markupBasis: MarkupBasis,
     markupPercent: number,
@@ -1143,15 +1112,10 @@ function BulkMarkupEditor({
   const [markupBasis, setMarkupBasis] = useState<MarkupBasis>("retail_price");
   const [markupPercent, setMarkupPercent] = useState("");
 
-  const availableCount = products.filter((product) => {
-    if (markupBasis === "our_price") return !!product.unit_cost?.trim();
-    return !!(
-      product.retail_price?.trim() ||
-      (product.markup_percent == null && product.price?.trim())
-    );
-  }).length;
   const percent = Number(markupPercent.trim());
-  const canApply = products.length > 0 && markupPercent.trim() !== "" && Number.isFinite(percent);
+  const validPercent = markupPercent.trim() !== "" && Number.isFinite(percent) && percent >= -100;
+  const availableCount = procurementMarkupPlan(targets, markupBasis, validPercent ? percent : 0).length;
+  const canApply = availableCount > 0 && validPercent;
 
   const apply = async () => {
     if (!canApply) return;
@@ -1166,8 +1130,8 @@ function BulkMarkupEditor({
       }
 
       toast.success(
-        `Markup applied to ${result.updated} product${result.updated === 1 ? "" : "s"}${
-          result.skipped > 0 ? `; ${result.skipped} skipped because the base price is missing` : ""
+        `Markup applied to ${result.updated} pricing ${result.updated === 1 ? "entry" : "entries"}${
+          result.skipped > 0 ? `; ${result.skipped} skipped because the selected markup cannot be calculated` : ""
         }.`,
       );
       setOpen(false);
@@ -1183,7 +1147,7 @@ function BulkMarkupEditor({
       <PopoverTrigger asChild>
         <button
           type="button"
-          disabled={products.length === 0}
+          disabled={targets.length === 0}
           className="h-10 border border-ink bg-ink px-4 text-xs uppercase tracking-[0.12em] text-primary-foreground disabled:cursor-not-allowed disabled:opacity-40"
         >
           Set Markup for All
@@ -1191,9 +1155,9 @@ function BulkMarkupEditor({
       </PopoverTrigger>
       <PopoverContent className="w-80 p-4" align="start">
         <div className="eyebrow mb-1">Set Markup for All Shown</div>
-        <div className="font-display text-xl">{products.length} unique products</div>
+        <div className="font-display text-xl">{targets.length} pricing entries</div>
         <p className="mt-1 text-xs leading-5 text-muted-foreground">
-          This applies one markup to every product in the current filtered view.
+          This applies one markup to the prices shown by your filters, including saved Total prices.
         </p>
 
         <div className="mt-4 space-y-3">
@@ -1210,13 +1174,13 @@ function BulkMarkupEditor({
           </label>
           <PercentInput label="Markup" value={markupPercent} onChange={setMarkupPercent} />
           <div className="border border-border bg-bone/40 px-3 py-2 text-xs leading-5 text-muted-foreground">
-            <span className="font-medium text-ink">{availableCount}</span> product
-            {availableCount === 1 ? "" : "s"} will be updated.
-            {products.length - availableCount > 0 && (
+            <span className="font-medium text-ink">{availableCount}</span> pricing
+            {availableCount === 1 ? " entry" : " entries"} will be updated.
+            {targets.length - availableCount > 0 && (
               <>
                 {" "}
-                {products.length - availableCount} without a{" "}
-                {markupBasis === "our_price" ? "Our Price" : "Retail Price"} will be skipped.
+                {targets.length - availableCount} without a{" "}
+                {markupBasis === "our_price" ? "Our Price" : "Retail Price"} that can be marked up will be skipped.
               </>
             )}
           </div>
