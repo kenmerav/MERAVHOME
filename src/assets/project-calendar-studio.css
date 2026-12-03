@@ -1,0 +1,71 @@
+/* The calendar runs in an isolated document inside the Studio shell. */
+.pc-app, .pc-dialog {
+  --pc-paper: oklch(0.995 0.002 80);
+  --pc-ink: oklch(0.18 0.01 60);
+  --pc-muted: oklch(0.48 0.012 60);
+  --pc-line: oklch(0.9 0.006 80);
+  --pc-soft: oklch(0.97 0.006 80);
+  --pc-brass: oklch(0.62 0.09 75);
+}
+
+.pc-app { display: block; }
+.pc-sidebar {
+  position: static;
+  width: auto;
+  height: auto;
+  display: flex;
+  flex-flow: row wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0 1rem;
+  padding: 0 clamp(1rem, 3vw, 3rem);
+  background: var(--pc-paper);
+  border: 0;
+  border-bottom: 1px solid var(--pc-line);
+}
+.pc-brand, .pc-side-label, .pc-breadcrumb, .pc-top-actions .pc-badge,
+.pc-top-actions .pc-avatar, .pc-sidebar-bottom .pc-note,
+.pc-header .pc-eyebrow, .pc-header p { display: none; }
+.pc-nav { flex-direction: row; gap: clamp(.6rem, 2vw, 1.5rem); }
+.pc-nav-button, .pc-nav-button.active {
+  width: auto;
+  padding: .85rem 0;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  color: var(--pc-muted);
+}
+.pc-nav-button.active { border-color: var(--pc-brass); color: var(--pc-ink); }
+.pc-nav-button:hover { background: transparent; color: var(--pc-ink); }
+.pc-sidebar-bottom {
+  display: flex;
+  gap: 1rem;
+  margin: 0;
+  padding: 0;
+}
+.pc-sidebar-bottom svg { width: 1rem; height: 1rem; margin: 0; }
+.pc-content { position: relative; }
+.pc-topbar {
+  min-height: 0;
+  padding: .75rem clamp(1rem, 3vw, 3rem) 0;
+  background: transparent;
+  border: 0;
+}
+.pc-top-actions > .pc-small {
+  display: inline;
+  font-size: 11px;
+  letter-spacing: .18em;
+  text-transform: uppercase;
+}
+.pc-main { padding: .5rem clamp(1rem, 3vw, 3rem) 2rem; }
+.pc-header h1 { font-weight: 400; letter-spacing: -.025em; }
+.pc-calendar-panel, .pc-rail-card, .pc-team-card, .pc-reminder-settings,
+.pc-reminder-list { border-radius: 4px; box-shadow: none; border-color: var(--pc-line); }
+.pc-weekdays, .pc-day.outside { background: var(--pc-soft); }
+.pc-tab.active { color: var(--pc-ink); border-color: var(--pc-brass); }
+.pc-btn.primary:hover { background: #39342f; border-color: #39342f; }
+@media (max-width: 600px) {
+  .pc-sidebar-bottom { flex-basis: 100%; }
+  .pc-sidebar-bottom .pc-btn { font-size: 12px !important; }
+}

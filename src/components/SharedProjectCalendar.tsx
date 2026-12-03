@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import calendarStyles from "@/assets/project-calendar-studio.css?raw";
 import { supabase } from "@/integrations/supabase/client";
 
 type Person = { id: string; email: string };
@@ -78,7 +79,7 @@ export function SharedProjectCalendar() {
       const viewer = row.state.people.find(p => p.email && p.email.toLowerCase() === email)?.id ?? session.user.id;
       const encode = (value: unknown) => JSON.stringify(value).replace(/</g, "\\u003c");
       const boot = '<script>window.calendarOrigin=' + encode(location.origin) + ';window.calendarViewer=' + encode(viewer) + ';window.calendarInitial=' + encode({...row.state, dismissedReminderIds: Array.isArray(dismissed) ? dismissed : []}) + ';</script>';
-      setPage(template.replace("<!--STUDIO_CALENDAR_BOOT-->", () => boot));
+      setPage(template.replace("<!--STUDIO_CALENDAR_BOOT-->", () => boot).replace("</head>", () => `<style>${calendarStyles}</style></head>`));
       setStatus("Shared Studio calendar · Email reminders are previews");
     }
     window.addEventListener("message", edited);
