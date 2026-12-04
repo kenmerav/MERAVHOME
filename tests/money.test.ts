@@ -130,9 +130,9 @@ describe("procurement totals from the Spec Book", () => {
     ], 10, { unknownAsZero: true });
     expect(totals.subtotal).toBe(200);
     expect(totals.cost).toBe(300);
-    expect(totals.shipping).toBe(25);
+    expect(totals.shipping).toBe(15);
     expect(totals.tax).toBe(20);
-    expect(totals.total).toBe(245);
+    expect(totals.total).toBe(235);
     expect(totals.unknownQuantities).toBe(1);
     expect(totals.missingPrices).toBe(1);
   });

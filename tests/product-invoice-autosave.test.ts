@@ -127,14 +127,14 @@ it("carries named fees into the saved invoice, printable totals, and payment amo
   const [invoice, payments] = mocks.create.mock.calls[0];
   const saved = JSON.parse(invoice.raw_text);
   expect(saved.draft.serviceFees).toMatchObject(serviceFees);
-  expect(saved.totals).toMatchObject({ subtotal: 500, shipping: 20, tax: 48, total: 1918.50 });
-  expect(invoice).toMatchObject({ total_amount: 1918.50, balance_due: 1918.50 });
-  expect(payments[0].amount).toBe(1918.50);
+  expect(saved.totals).toMatchObject({ subtotal: 500, shipping: 10, tax: 48, total: 1908.50 });
+  expect(invoice).toMatchObject({ total_amount: 1908.50, balance_due: 1908.50 });
+  expect(payments[0].amount).toBe(1908.50);
   const html = printWindow.document.write.mock.calls[0][0];
   expect(html).toContain("<span>Receiving &amp; Installation</span><span>$1,250.50</span>");
   expect(html).toContain("<span>Site Setup</span><span>$100.00</span>");
   expect(html.match(/Shipping:/g)).toHaveLength(1);
-  expect(html).toContain("$1,918.50");
+  expect(html).toContain("$1,908.50");
 });
 
 it.each([

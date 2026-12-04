@@ -30,7 +30,7 @@ describe("starting a new invoice from a saved invoice", () => {
     copied.lines[0].quantity = "4";
     copied.lines[0].unitPrice = "$90";
     expect(saved).toEqual(original);
-    expect(productInvoiceTotals(copied).total).toBe(401.6);
+    expect(productInvoiceTotals(copied).total).toBe(393.8);
     expect(buildProductInvoiceHtml(copied, productInvoiceTotals(copied))).toContain("Edited lamp");
   });
 
@@ -49,7 +49,7 @@ describe("starting a new invoice from a saved invoice", () => {
       quantityUnit: "count",
       procurementQuantity: { quantity: "2", quantityUnit: "count" },
     });
-    expect(productInvoiceTotals(copied)).toMatchObject({ subtotal: 300, shipping: 10, total: 334 });
+    expect(productInvoiceTotals(copied)).toMatchObject({ subtotal: 300, shipping: 5, total: 329 });
     expect(saved).toEqual(original);
   });
 
@@ -59,7 +59,7 @@ describe("starting a new invoice from a saved invoice", () => {
     saved.lines[0].quantity = "3";
     const copied = copyProductInvoiceDraft(baseDraft("$5", "$150", 2), saved);
     expect(copied.lines[0]).toMatchObject({ unitPrice: "$80", quantity: "2" });
-    expect(productInvoiceTotals(copied)).toMatchObject({ subtotal: 160, shipping: 10, total: 182.8 });
+    expect(productInvoiceTotals(copied)).toMatchObject({ subtotal: 160, shipping: 5, total: 177.8 });
   });
 
   it("preserves invoice-only quantity edits until the Procurement quantity changes", () => {
@@ -108,7 +108,7 @@ describe("starting a new invoice from a saved invoice", () => {
   });
 
   it.each([
-    ["$12", "$12", 24],
+    ["$12", "$12", 12],
     ["$0", "$0", 0],
     [null, "", 0],
   ])("updates an old shipping charge when current shipping is %s", (currentShipping, draftShipping, totalShipping) => {

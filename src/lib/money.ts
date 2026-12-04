@@ -141,7 +141,7 @@ export function procurementTotals(
         cost:
           sum.cost +
           contribution(missingCost || invalidRate ? Number.NaN : moneyValue(cost) * priceMultiplier),
-        shipping: sum.shipping + contribution(moneyValue(shipping) * priceMultiplier),
+        shipping: sum.shipping + contribution(moneyValue(shipping)),
         retail: sum.retail + contribution(missingRetail || invalidRate ? Number.NaN : moneyValue(retailPrice) * priceMultiplier),
         discount: sum.discount + (comparable ? moneyValue(retailPrice) * priceMultiplier - clientLine : 0),
         missingRetailPrices: sum.missingRetailPrices + (missingRetail ? 1 : 0),

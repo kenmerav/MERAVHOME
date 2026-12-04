@@ -515,7 +515,7 @@ export function ProductInvoiceCreator({
                       <th className="px-3 py-3 min-w-[140px]">Room</th>
                       <th className="px-3 py-3 min-w-[90px] text-right">Qty</th>
                       <th className="px-3 py-3 min-w-[130px] text-right">Client Price</th>
-                      <th className="px-3 py-3 min-w-[120px] text-right">Shipping</th>
+                      <th className="px-3 py-3 min-w-[120px] text-right">Total Shipping</th>
                       <th className="px-3 py-3 min-w-[130px] text-right">Line Total</th>
                     </tr>
                   </thead>
@@ -980,7 +980,7 @@ function lineSubtotal(line: ProductInvoiceLine) {
 }
 
 function lineShipping(line: ProductInvoiceLine) {
-  return moneyValue(line.shipping) * (line.quotedAmounts ? 1 : quantityValue(line.quantity));
+  return moneyValue(line.shipping);
 }
 
 function lineProductSubtotal(line: ProductInvoiceLine) {

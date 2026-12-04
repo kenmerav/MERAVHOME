@@ -1397,7 +1397,7 @@ function PricingEditor({
           />
           <PricingSummary label="Price" value={quotedTotal == null ? price : quotedTotal.toFixed(2)} />
           <PricingTextSummary label="Price is per" value={quotedTotal != null ? "Total" : priceUnit === "unit" ? "Unit / item" : priceUnit === "sq_ft" ? "Square foot" : "Not set"} />
-          <PricingSummary label="Shipping" value={quotedPricing ? quotedPricing.shipping?.toFixed(2) ?? "" : shipping} />
+          <PricingSummary label="Total Shipping" value={quotedPricing ? quotedPricing.shipping?.toFixed(2) ?? "" : shipping} />
         </button>
       </DialogTrigger>
       <DialogContent className="flex max-h-[calc(100dvh-1rem)] w-[calc(100%-1rem)] max-w-md flex-col gap-0 overflow-hidden p-0">
@@ -1484,7 +1484,7 @@ function PricingEditor({
               </p>
             </div>}
             <MoneyInput
-              label="Shipping"
+              label="Total Shipping"
               value={activeDraft.shipping}
               onChange={(value) => setActiveDraft((current) => ({ ...current, shipping: value }))}
             />
