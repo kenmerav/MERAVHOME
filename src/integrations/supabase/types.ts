@@ -294,6 +294,36 @@ export type Database = {
           },
         ]
       }
+      project_procurement_estimates: {
+        Row: {
+          id: string
+          project_id: string
+          name: string
+          snapshot: Json
+          revision: number
+          updated_at: string
+        }
+        Insert: {
+          project_id: string
+          name: string
+          snapshot: Json
+        }
+        Update: {
+          name?: string
+          snapshot?: Json
+          revision?: number
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "project_procurement_estimates_project_id_fkey"
+            columns: ["project_id"]
+            isOneToOne: false
+            referencedRelation: "projects"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       project_invoice_fees: {
         Row: {
           id: string

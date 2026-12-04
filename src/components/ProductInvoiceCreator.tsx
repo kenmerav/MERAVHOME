@@ -5,6 +5,8 @@ import { toast } from "sonner";
 import { db } from "@/lib/db";
 import { saveAndPrintInvoice } from "@/lib/saveAndPrintInvoice";
 import { printProductEstimate } from "@/lib/printProductEstimate";
+import { getProcurementEstimate, saveProcurementEstimate, type ProcurementEstimateVersion } from "@/lib/procurementEstimates";
+import type { Json } from "@/integrations/supabase/types";
 import { normalizeSupabaseImageUrl, supabaseImageTransformUrl } from "@/lib/local-assets";
 import { formatMoney as formatKnownMoney, isKnownPrice, moneyValue, normalizeMoneyInput, parseQuotedLineTotal, type QuotedPricing } from "@/lib/money";
 import { invoiceQuantityInput, invoiceQuantityNumber, invoiceQuantityReady, specQuantityUnit, specQuantityUnitLabel, validSpecQuantityUnit, type SpecQuantityUnit } from "@/lib/specQuantity";
@@ -139,6 +141,8 @@ export function ProductInvoiceCreator({
   sourceDraft,
   sourceInvoiceName,
   projectFees,
+  initialEstimateId,
+  onEstimateSaved,
 }: {
   projectId: string | null;
   projectName: string;
@@ -152,6 +156,8 @@ export function ProductInvoiceCreator({
   sourceDraft?: unknown;
   sourceInvoiceName?: string;
   projectFees?: readonly ProjectInvoiceFee[];
+  initialEstimateId?: string;
+  onEstimateSaved?: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -164,6 +170,11 @@ export function ProductInvoiceCreator({
   const [documentType, setDocumentType] = useState<ProductDocumentType>("invoice");
   const [estimateNotes, setEstimateNotes] = useState("");
   const [showEstimateProductLinks, setShowEstimateProductLinks] = useState(false);
+  const [estimateName, setEstimateName] = useState("Product Estimate");
+  const [estimateVersion, setEstimateVersion] = useState<ProcurementEstimateVersion | null>(null);
+  const [lastSavedEstimate, setLastSavedEstimate] = useState<string | null>(null);
+  const openingEstimate = useRef(false);
+  const [loadingEstimate, setLoadingEstimate] = useState(false);
   const isEstimate = documentType === "estimate";
   const [draft, setDraft] = useState<ProductInvoiceDraft>(() =>
     makeProductInvoiceDraft({ projectName, clientName, items, defaultTaxRate, onlyApproved, sourceDraft, projectFees }),
@@ -342,32 +353,92 @@ export function ProductInvoiceCreator({
   const downloadEstimate = async () => {
     if (!isEstimate || !canCreate || saveInProgress.current || generatingLink) return;
     try {
-      await printProductEstimate(html, `${draft.projectName.trim() || "Project"} - Product Estimate`);
+      await printProductEstimate(html, `${draft.projectName.trim() || "Project"} - ${estimateName.trim() || "Product Estimate"}`);
     } catch (error) {
       toast.error(errorMessage(error, "Could not open the estimate PDF. Please try again."));
     }
   };
 
-  return (
-    <Dialog open={open} onOpenChange={(next) => {
-      if (saveInProgress.current || generatingLink) return;
-      if (next && !open) {
-        setDraft(makeProductInvoiceDraft({ projectName, clientName, items, defaultTaxRate, onlyApproved, sourceDraft, projectFees }));
-        setNewFeeId(null);
+  const estimateDraft = useMemo(() => makeEstimateSnapshot(draft, estimateNotes, showEstimateProductLinks), [draft, estimateNotes, showEstimateProductLinks]);
+  const estimateFingerprint = isEstimate ? JSON.stringify([estimateName.trim(), estimateDraft]) : null;
+  const estimateHasEdits = isEstimate && estimateFingerprint !== lastSavedEstimate;
+
+  const saveEstimate = async (convert = false) => {
+    if (!isEstimate || !projectId || (convert && !canCreate) || saveInProgress.current || generatingLink) return;
+    const name = estimateName.trim();
+    if (!name || name.length > 120) return toast.error("Enter an estimate name of 1–120 characters.");
+    saveInProgress.current = true;
+    setSaving(true);
+    try {
+      if (!estimateVersion || estimateHasEdits || convert) {
+        const saved = await saveProcurementEstimate(projectId, name, estimateDraft, estimateVersion);
+        setEstimateVersion(saved);
+        setLastSavedEstimate(estimateFingerprint);
+        onEstimateSaved?.();
+      }
+      if (convert) {
+        setDraft(invoiceDraftFromEstimate(estimateDraft.draft));
         setDocumentType("invoice");
+        toast.success("Invoice draft ready to review. No invoice has been saved yet.");
+      } else {
+        toast.success("Estimate saved");
+      }
+    } catch (error) {
+      toast.error(errorMessage(error, "Could not save the estimate."));
+    } finally {
+      saveInProgress.current = false;
+      setSaving(false);
+    }
+  };
+
+  const openEditor = async (next: boolean) => {
+    if (saveInProgress.current || openingEstimate.current || generatingLink) return;
+    if (!next && estimateHasEdits && (estimateVersion || canCreate) && !window.confirm("Close without saving your estimate changes?")) return;
+    if (next && !open) {
+      if (initialEstimateId && projectId) {
+        openingEstimate.current = true;
+        setLoadingEstimate(true);
+        try {
+          const stored = await getProcurementEstimate(projectId, initialEstimateId);
+          const snapshot = readEstimateSnapshot(stored.snapshot);
+          setDraft(snapshot.draft);
+          setEstimateName(stored.name);
+          setEstimateVersion({ id: stored.id, revision: stored.revision });
+          setEstimateNotes(snapshot.draft.notes);
+          setShowEstimateProductLinks(snapshot.draft.showProductLinks);
+          setLastSavedEstimate(JSON.stringify([stored.name, snapshot]));
+          setDocumentType("estimate");
+        } catch (error) {
+          toast.error(errorMessage(error, "Could not open the estimate."));
+          return;
+        } finally {
+          openingEstimate.current = false;
+          setLoadingEstimate(false);
+        }
+      } else {
+        setDraft(makeProductInvoiceDraft({ projectName, clientName, items, defaultTaxRate, onlyApproved, sourceDraft, projectFees }));
+        setDocumentType("invoice");
+        setEstimateName("Product Estimate");
+        setEstimateVersion(null);
+        setLastSavedEstimate(null);
         setEstimateNotes("");
         setShowEstimateProductLinks(false);
-        setApprovalFilter("all"); setRoomFilter("__all"); setCategoryFilter("__all");
       }
-      setOpen(next);
-    }}>
+      setNewFeeId(null);
+      setApprovalFilter("all"); setRoomFilter("__all"); setCategoryFilter("__all");
+    }
+    setOpen(next);
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={(next) => void openEditor(next)}>
       <DialogTrigger asChild>
         <button
           type="button"
-          disabled={disabled}
+          disabled={disabled || loadingEstimate}
           className="inline-flex w-full sm:w-auto items-center justify-center gap-2 px-5 py-3 bg-ink text-primary-foreground text-sm disabled:opacity-40"
         >
-          <Plus className="w-4 h-4" /> {buttonLabel}
+          {initialEstimateId ? <FileText className="w-4 h-4" /> : <Plus className="w-4 h-4" />} {loadingEstimate ? "Opening estimate…" : buttonLabel}
         </button>
       </DialogTrigger>
       <DialogContent className="max-w-[96vw] max-h-[94vh] overflow-y-auto">
@@ -397,7 +468,7 @@ export function ProductInvoiceCreator({
                   <option value="estimate">Estimate</option>
                 </select>
               </label>
-              {isEstimate && <p className="mt-2 text-sm text-muted-foreground">Export a PDF without saving an invoice or adding a payment link.</p>}
+              {isEstimate && <p className="mt-2 text-sm text-muted-foreground">Save Estimate keeps your edits in Studio. Download / Print only makes a PDF.</p>}
             </div>
             <button type="button" onClick={addServiceFee} className="inline-flex items-center gap-2 border border-border px-3 py-2 text-sm hover:border-ink lg:hidden">
               <Plus className="h-4 w-4" /> Add Fee
@@ -420,7 +491,7 @@ export function ProductInvoiceCreator({
               </div>
             )}
             <section className="grid grid-cols-1 md:grid-cols-3 gap-4">
-              {!isEstimate && <Field
+              {isEstimate ? <Field label="Estimate Name" value={estimateName} onChange={setEstimateName} /> : <Field
                 label="Invoice Name"
                 value={draft.invoiceName}
                 onChange={(value) => updateDraft({ invoiceName: value })}
@@ -818,7 +889,13 @@ export function ProductInvoiceCreator({
             ))}
             <SummaryStat label={`Tax (${draft.taxRate || "0"}%)`} value={totals.tax} />
             <SummaryStat label={isEstimate ? "Estimated Total" : "Total"} value={totals.total} strong />
-            {isEstimate ? (
+            {isEstimate ? <>
+              {estimateVersion && <div role="status" className="text-xs text-muted-foreground">{estimateHasEdits ? "Unsaved estimate changes" : "Estimate saved"}</div>}
+              <button type="button" onClick={() => void saveEstimate()}
+                disabled={saving || generatingLink || !projectId || !estimateName.trim()}
+                className="w-full px-4 py-3 border border-border text-sm hover:border-ink disabled:opacity-40">
+                {saving ? "Saving…" : "Save Estimate"}
+              </button>
               <button
                 type="button"
                 onClick={downloadEstimate}
@@ -827,7 +904,12 @@ export function ProductInvoiceCreator({
               >
                 <FileText className="w-4 h-4" /> Download / Print Estimate PDF
               </button>
-            ) : <>
+              <button type="button" onClick={() => void saveEstimate(true)}
+                disabled={saving || generatingLink || !canCreate}
+                className="w-full px-4 py-3 border border-border text-sm hover:border-ink disabled:opacity-40">
+                Convert to Invoice
+              </button>
+            </> : <>
               <SummaryStat label="Balance" value={totals.balance} strong />
               <button
                 type="button"
@@ -860,6 +942,39 @@ export function ProductInvoiceCreator({
       </DialogContent>
     </Dialog>
   );
+}
+
+// Keep an exact quote snapshot, not a copy refreshed from procurement prices.
+export function makeEstimateSnapshot(draft: ProductInvoiceDraft, notes: string, showProductLinks: boolean) {
+  return { version: 1 as const, draft: {
+    ...draft, notes, showProductLinks,
+    invoiceName: "Product Invoice", paid: "", dueDate: "", terms: "Due upon receipt",
+    stripeLink: "", stripePaymentLinkId: "",
+  } };
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+export function readEstimateSnapshot(value: Json): ReturnType<typeof makeEstimateSnapshot> {
+  if (!isRecord(value) || value.version !== 1 || !isRecord(value.draft)) {
+    throw new Error("This estimate could not be read.");
+  }
+  const draft = value.draft;
+  const strings = ["invoiceDate", "projectName", "clientName", "taxRate", "notes"];
+  if (!strings.every((key) => typeof draft[key] === "string")
+    || !Array.isArray(draft.lines) || !Array.isArray(draft.serviceFees)
+    || !draft.lines.every((line: unknown) => isRecord(line)
+      && ["sourceId", "name", "room", "category", "vendor", "finish", "imageUrl", "productUrl", "quantity", "unitPrice", "shipping", "unitCost", "retailUnitPrice"].every((key) => typeof line[key] === "string"))
+    || !draft.serviceFees.every((fee: unknown) => isRecord(fee) && typeof fee.id === "string" && typeof fee.name === "string" && typeof fee.amount === "string")) {
+    throw new Error("This estimate could not be read.");
+  }
+  return makeEstimateSnapshot(draft as ProductInvoiceDraft, draft.notes as string, draft.showProductLinks === true);
+}
+
+export function invoiceDraftFromEstimate(draft: ProductInvoiceDraft, invoiceDate = new Date().toISOString().slice(0, 10)) {
+  return { ...makeEstimateSnapshot(draft, draft.notes, draft.showProductLinks).draft, invoiceDate };
 }
 
 export function makeProductInvoiceDraft({

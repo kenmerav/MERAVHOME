@@ -22,6 +22,7 @@ import {
 } from "@/lib/money";
 import { normalizeSupabaseImageUrl } from "@/lib/local-assets";
 import { ProjectInvoiceFees, useProjectInvoiceFees } from "@/components/ProjectInvoiceFees";
+import { listProcurementEstimates, procurementEstimatesKey } from "@/lib/procurementEstimates";
 import { ProductInvoiceCreator } from "@/components/ProductInvoiceCreator";
 import { ProductInvoiceCosts } from "@/components/ProductInvoiceCosts";
 import type { ProductInvoiceCostLine, ProductInvoiceFee } from "@/lib/productInvoiceProfit";
@@ -521,6 +522,15 @@ function ProcurementPage() {
       ? null
       : (projectOptions.find((project) => project.id === projectFilter) ?? null);
   const projectFees = useProjectInvoiceFees(allowed ? selectedProject?.id : undefined);
+  const estimateProjectId = allowed ? selectedProject?.id ?? null : null;
+  const savedEstimates = useQuery({
+    queryKey: procurementEstimatesKey(estimateProjectId),
+    queryFn: () => estimateProjectId ? listProcurementEstimates(estimateProjectId) : [],
+    enabled: !!estimateProjectId,
+  });
+  const handleEstimateSaved = () => {
+    void qc.invalidateQueries({ queryKey: procurementEstimatesKey(estimateProjectId) });
+  };
   const hasActiveProjectFees = projectFees.data?.some((fee) => fee.active) ?? false;
   const projectFeesReady = !!projectFees.data && !projectFees.isError;
   const handleProductInvoiceSaved = (invoiceId: string) => {
@@ -769,6 +779,7 @@ function ProcurementPage() {
                 defaultTaxRate={taxRate}
                 disabled={!selectedProject || !projectFeesReady || (!hasActiveProjectFees && (selectedProductInvoice ? selectedProductInvoice.sourceLineCount === 0 : orderableVisibleItems.length === 0))}
                 onSaved={handleProductInvoiceSaved}
+                onEstimateSaved={handleEstimateSaved}
               />
               <ProductInvoiceCreator
                 projectId={selectedProject?.id ?? null}
@@ -781,8 +792,33 @@ function ProcurementPage() {
                 buttonLabel="Invoice Approved"
                 disabled={!selectedProject || !projectFeesReady || (!hasActiveProjectFees && approvedVisibleItems.length === 0)}
                 onSaved={handleProductInvoiceSaved}
+                onEstimateSaved={handleEstimateSaved}
               />
             </div>
+            {selectedProject && (
+              <details className="mt-2 rounded border border-border px-3 py-2">
+                <summary className="cursor-pointer text-sm font-medium">Saved Estimates{savedEstimates.data?.length ? ` (${savedEstimates.data.length})` : ""}</summary>
+                {savedEstimates.isLoading && <p className="mt-2 text-xs text-muted-foreground">Loading estimates…</p>}
+                {savedEstimates.isError && <button type="button" className="mt-2 text-sm underline" onClick={() => void savedEstimates.refetch()}>Could not load saved estimates. Retry</button>}
+                {savedEstimates.data?.length === 0 && <p className="mt-2 text-xs text-muted-foreground">No saved estimates yet.</p>}
+                <div className="mt-2 max-h-72 space-y-2 overflow-y-auto">
+                  {savedEstimates.data?.map((estimate) => (
+                    <ProductInvoiceCreator
+                      key={estimate.id}
+                      projectId={selectedProject.id}
+                      projectName={selectedProject.name}
+                      clientName={selectedProject.client_name ?? ""}
+                      items={[]}
+                      defaultTaxRate={taxRate}
+                      initialEstimateId={estimate.id}
+                      buttonLabel={`Open ${estimate.name} · ${new Date(estimate.updated_at).toLocaleDateString()}`}
+                      onSaved={handleProductInvoiceSaved}
+                      onEstimateSaved={handleEstimateSaved}
+                    />
+                  ))}
+                </div>
+              </details>
+            )}
             {selectedProject && projectFeesReady && <div className="mt-2">
               <ProjectInvoiceFees key={selectedProject.id} projectId={selectedProject.id} rows={projectFees.data ?? []} />
             </div>}
