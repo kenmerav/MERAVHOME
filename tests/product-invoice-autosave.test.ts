@@ -11,6 +11,7 @@ vi.mock("react", async (load) => ({
 vi.mock("@/lib/db", () => ({ db: { createFinancialInvoice: mocks.create } }));
 vi.mock("sonner", () => ({ toast: { success: mocks.success, error: mocks.error } }));
 vi.mock("@/integrations/supabase/client", () => ({ supabase: {} }));
+import { applyInvoicePaymentLink } from "@/lib/invoiceDocuments";
 import { ProductInvoiceCreator } from "@/components/ProductInvoiceCreator";
 
 let printWindow: any;
@@ -42,7 +43,7 @@ function editor(sourceDraft?: unknown) {
     projectId: "project-a", projectName: "Bella Vista", clientName: "Kip", defaultTaxRate: "8", sourceDraft,
     items: [{ id: "material-a", material: {
       client_product_name: "Bathroom sink", category: "Plumbing", quantity: 2, quantity_unit: "count",
-      image_url: null, color: "White", product_url: null, cad_label: null, notes: null,
+      image_url: null, color: "White", product_url: "https://vendor.example/sink?finish=white&size=m", cad_label: null, notes: null,
     }, room_product: { product: {
       id: "product-a", name: "Sink", category: "Plumbing", price: "250", unit_cost: "150",
       shipping: "10", image_url: null, vendor: "Vendor", finish: "White", dimensions: null,
@@ -201,4 +202,27 @@ it("keeps the estimate draft when the print window is blocked", async () => {
   expect(mocks.create).not.toHaveBeenCalled();
   expect(form.onSaved).not.toHaveBeenCalled();
   expect(mocks.error).toHaveBeenCalledWith(expect.stringContaining("Allow popups"));
+});
+
+
+it.each([true, false])("preserves the invoice product-link selection (%s) in the saved and printable copy", async (showProductLinks) => {
+  const form = editor({ lines: [{ sourceId: "material-a" }], showProductLinks });
+  await form.download();
+  const [invoice, payments] = mocks.create.mock.calls[0];
+  expect(JSON.parse(invoice.raw_text).draft.showProductLinks).toBe(showProductLinks);
+  expect(invoice).toMatchObject({ total_amount: 550, balance_due: 550 });
+  expect(payments[0].amount).toBe(550);
+  const html = printWindow.document.write.mock.calls[0][0];
+  expect(html).toBe(decodeURIComponent(invoice.pdf_data_url.split(",")[1]));
+  const reopened = applyInvoicePaymentLink(html, "https://buy.stripe.com/current");
+  expect(reopened.includes('href="https://vendor.example/sink?finish=white&amp;size=m"')).toBe(showProductLinks);
+  expect(reopened).toContain('href="https://buy.stripe.com/current"');
+});
+
+it("saves the edited subtitle in the invoice and uses it in the downloaded PDF", async () => {
+  const form = editor({ lines: [{ sourceId: "material-a", subtitleOverride: "White porcelain & satin" }] });
+  await form.download();
+  const [invoice] = mocks.create.mock.calls[0];
+  expect(JSON.parse(invoice.raw_text).draft.lines[0].subtitleOverride).toBe("White porcelain & satin");
+  expect(printWindow.document.write.mock.calls[0][0]).toContain('<div class="muted">White porcelain &amp; satin</div>');
 });

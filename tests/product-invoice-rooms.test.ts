@@ -70,3 +70,19 @@ it("links estimate product titles only when opted in and the URL is a safe produ
   expect(buildProductInvoiceHtml(draft, totals, "estimate")).toContain("<strong>Lamp &amp; Shade</strong>");
   expect(buildProductInvoiceHtml(draft, totals)).not.toContain("https://vendor.example");
 });
+
+it.each(["invoice", "estimate"] as const)("uses an escaped custom subtitle or an explicit blank on the %s", (mode) => {
+  const draft = makeInvoice();
+  draft.lines[0] = { ...draft.lines[0], finish: "Original finish", subtitleOverride: "  Patina & linen <sample>  " };
+  draft.lines[1] = { ...draft.lines[1], finish: "Hidden finish", subtitleOverride: "" };
+  draft.lines[2] = { ...draft.lines[2], finish: "Automatic finish" };
+  const totals = productInvoiceTotals(draft);
+  const html = buildProductInvoiceHtml(draft, totals, mode);
+  expect(html).toContain("<strong>Bedroom lamp</strong>");
+  expect(html).toContain('<div class="muted">Patina &amp; linen &lt;sample&gt;</div>');
+  expect(html).toContain("Automatic finish");
+  expect(html).not.toMatch(/Original finish|Hidden finish/);
+  expect(buildProductInvoiceHtml({ ...draft, showItemSubtitles: false }, totals, mode)).not.toContain("Patina");
+  delete draft.lines[0].subtitleOverride;
+  expect(buildProductInvoiceHtml(draft, totals, mode)).toContain("Original finish");
+});

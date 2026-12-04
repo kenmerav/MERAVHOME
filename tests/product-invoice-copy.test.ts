@@ -174,3 +174,18 @@ describe("optional invoice item subtitles", () => {
     expect(html).not.toContain("Example Vendor");
   });
 });
+
+it("leaves product links off for new and older invoices, and retains an explicit setting when copying", () => {
+  const base = baseDraft();
+  expect(base.showProductLinks).toBe(false);
+  expect(copyProductInvoiceDraft(base, { lines: [{ sourceId: "lamp" }] }).showProductLinks).toBe(false);
+  expect(copyProductInvoiceDraft(base, { lines: [{ sourceId: "lamp" }], showProductLinks: true }).showProductLinks).toBe(true);
+});
+
+it.each(["Aged bronze", ""] as const)("retains and prints explicit subtitle overrides (%j) when copying", (subtitleOverride) => {
+  const draft = copyProductInvoiceDraft(baseDraft(), { lines: [{ sourceId: "lamp", room: "Dining", finish: "Original finish", subtitleOverride }] });
+  expect(draft.lines[0].subtitleOverride).toBe(subtitleOverride);
+  const html = buildProductInvoiceHtml(draft, productInvoiceTotals(draft));
+  expect(html).not.toContain("Original finish");
+  expect(html.includes('<div class="muted">Aged bronze</div>')).toBe(Boolean(subtitleOverride));
+});

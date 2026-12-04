@@ -87,6 +87,8 @@ type ProductInvoiceLine = ProductInvoicePricing & ProductInvoiceQuantity & {
   selected: boolean;
   approvalStatus: string;
   name: string;
+  // Undefined uses the automatic subtitle; an empty string explicitly hides it.
+  subtitleOverride?: string;
   vendor: string;
   room: string;
   category: string;
@@ -112,6 +114,7 @@ type ProductInvoiceDraft = {
   stripeLink: string;
   stripePaymentLinkId: string;
   notes: string;
+  showProductLinks: boolean;
   showItemSubtitles: boolean;
   showVendorNames: boolean;
   showDesignerDiscount: boolean;
@@ -597,6 +600,28 @@ export function ProductInvoiceCreator({
                                     updateLine(line.sourceId, { name: event.target.value })
                                   }
                                 />
+                                {draft.showItemSubtitles && <div>
+                                  <div className="mb-1 flex items-center justify-between gap-2">
+                                    <span className="text-[11px] text-muted-foreground">PDF subtitle</span>
+                                    {line.subtitleOverride !== undefined && (
+                                      <button
+                                        type="button"
+                                        className="text-[11px] underline underline-offset-2"
+                                        aria-label={`Use automatic subtitle for ${line.name}`}
+                                        onClick={() => updateLine(line.sourceId, { subtitleOverride: undefined })}
+                                      >Use automatic</button>
+                                    )}
+                                  </div>
+                                  <Input
+                                    aria-label={`PDF subtitle for ${line.name}`}
+                                    value={productLineSubtitle(line, draft.showVendorNames)}
+                                    placeholder="Blank hides this subtitle"
+                                    onChange={(event) =>
+                                      updateLine(line.sourceId, { subtitleOverride: event.target.value })
+                                    }
+                                    className="h-8 text-xs"
+                                  />
+                                </div>}
                                 <div className="text-[11px] text-muted-foreground">
                                   {[line.vendor, line.finish, line.sku]
                                     .filter(Boolean)
@@ -685,13 +710,15 @@ export function ProductInvoiceCreator({
           </div>
 
           <aside className="space-y-4">
-            {isEstimate && <label className="flex items-center gap-2 text-sm cursor-pointer">
+            <label className="flex items-center gap-2 text-sm cursor-pointer">
               <Checkbox
-                checked={showEstimateProductLinks}
-                onCheckedChange={(checked) => setShowEstimateProductLinks(checked === true)}
+                checked={isEstimate ? showEstimateProductLinks : draft.showProductLinks}
+                onCheckedChange={(checked) => isEstimate
+                  ? setShowEstimateProductLinks(checked === true)
+                  : updateDraft({ showProductLinks: checked === true })}
               />
               Include clickable product links
-            </label>}
+            </label>
             <label className="flex items-center gap-2 text-sm cursor-pointer">
               <Checkbox
                 checked={draft.showItemSubtitles}
@@ -865,6 +892,7 @@ export function makeProductInvoiceDraft({
     stripeLink: "",
     stripePaymentLinkId: "",
     notes: "",
+    showProductLinks: false,
     showItemSubtitles: true,
     showVendorNames: true,
     showDesignerDiscount: false,
@@ -965,6 +993,7 @@ export function copyProductInvoiceDraft(base: ProductInvoiceDraft, saved: unknow
       selected: currentQuantity?.selected ?? true,
       approvalStatus: stringValue(row.approvalStatus, current?.approvalStatus || "undecided"),
       name,
+      subtitleOverride: typeof row.subtitleOverride === "string" ? row.subtitleOverride : undefined,
       vendor: stringValue(row.vendor, current?.vendor),
       room: stringValue(row.room, current?.room),
       category,
@@ -1010,6 +1039,7 @@ export function copyProductInvoiceDraft(base: ProductInvoiceDraft, saved: unknow
     terms: stringValue(source.terms, base.terms),
     taxRate: stringValue(source.taxRate, base.taxRate),
     notes: stringValue(source.notes),
+    showProductLinks: source.showProductLinks === true,
     showItemSubtitles: source.showItemSubtitles !== false,
     showVendorNames: source.showVendorNames !== false,
     showDesignerDiscount: source.showDesignerDiscount === true,
@@ -1155,6 +1185,7 @@ export function buildProductInvoiceHtml(
   showEstimateProductLinks = false,
 ) {
   const isEstimate = documentType === "estimate";
+  const includeProductLinks = isEstimate ? showEstimateProductLinks : draft.showProductLinks;
   const notes = isEstimate ? estimateNotes : draft.notes;
   const selected = draft.lines.filter((line) => line.selected);
   const discount = productInvoiceDiscount(draft.lines);
@@ -1171,10 +1202,10 @@ export function buildProductInvoiceHtml(
   const rows = groupedRooms.map(([, room]) => `
     <div class="room-heading" role="rowheader">${escapeHtml(room.name)}</div>
     ${room.lines.map((line) => {
-      const productLink = isEstimate && showEstimateProductLinks ? estimateProductLink(line.productUrl) : null;
+      const productLink = includeProductLinks ? safeProductLink(line.productUrl) : null;
       const name = escapeHtml(line.name);
       const subtitle = draft.showItemSubtitles !== false
-        ? [line.room.trim(), draft.showVendorNames ? line.vendor : "", line.finish].filter(Boolean).join(" - ")
+        ? productLineSubtitle(line, draft.showVendorNames).trim()
         : "";
       return `
     <div class="invoice-row" role="row">
@@ -1222,7 +1253,7 @@ export function buildProductInvoiceHtml(
     .column-heading .cell { background: #e9e7de; border-top: 1px solid #000; font-weight: 700; }
     .room-heading { break-after: avoid; page-break-after: avoid; }
     .room-heading { background: #f4f1ea; border: 1px solid #000; border-top: 0; padding: 0.08in; font-family: Arial, sans-serif; font-size: 11px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; }
-    .product-line { display: flex; align-items: center; gap: 0.12in; }
+    .product-line { display: flex; align-items: center; gap: 0.12in; min-width: 0; overflow-wrap: anywhere; }
     .product-image { width: 0.72in; height: 0.72in; object-fit: contain; background: #f7f5ef; flex: 0 0 auto; }
     .product-image.placeholder { display: none; }
     .center { justify-content: center; text-align: center; }
@@ -1285,7 +1316,12 @@ export function buildProductInvoiceHtml(
 </html>`;
 }
 
-function estimateProductLink(value: string) {
+function productLineSubtitle(line: ProductInvoiceLine, showVendorNames: boolean) {
+  return line.subtitleOverride
+    ?? [line.room.trim(), showVendorNames ? line.vendor : "", line.finish].filter(Boolean).join(" - ");
+}
+
+function safeProductLink(value: string) {
   try {
     const url = new URL(value.trim());
     if ((url.protocol === "https:" || url.protocol === "http:") && !url.username && !url.password) return url.href;
