@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
-  create: vi.fn(), success: vi.fn(), error: vi.fn(),
+  create: vi.fn(), success: vi.fn(), error: vi.fn(), estimate: false,
 }));
 vi.mock("react", async (load) => ({
   ...await load<any>(),
-  useState: (initial: any) => [typeof initial === "function" ? initial() : initial, vi.fn()],
+  useState: (initial: any) => [typeof initial === "function" ? initial() : initial === "invoice" && mocks.estimate ? "estimate" : initial, vi.fn()],
   useMemo: (fn: any) => fn(), useEffect: () => {}, useRef: (initial: any) => ({ current: initial }),
 }));
 vi.mock("@/lib/db", () => ({ db: { createFinancialInvoice: mocks.create } }));
@@ -17,10 +17,11 @@ let printWindow: any;
 let openWindow: ReturnType<typeof vi.fn>;
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.estimate = false;
   mocks.create.mockResolvedValue({ id: "saved-invoice" });
   printWindow = {
     closed: false, opener: {}, close: vi.fn(), focus: vi.fn(), print: vi.fn(),
-    document: { body: { textContent: "" }, open: vi.fn(), write: vi.fn(), close: vi.fn(), title: "" },
+    document: { body: { textContent: "" }, open: vi.fn(), write: vi.fn(), close: vi.fn(), title: "", images: [] },
     setTimeout: vi.fn(),
   };
   openWindow = vi.fn(() => printWindow);
@@ -48,8 +49,8 @@ function editor(sourceDraft?: unknown) {
       sku: null, product_url: null,
     }, room: { id: "room-a", name: "Bathroom" } } }], onSaved,
   });
-  return { onSaved, download: findButton(tree, "Save & Download / Print PDF").props.onClick,
-    save: findButton(tree, "Save Invoice").props.onClick };
+  return { onSaved, tree, download: findButton(tree, "Save & Download / Print PDF")?.props.onClick,
+    save: findButton(tree, "Save Invoice")?.props.onClick };
 }
 
 it("saves the exact preview and payment totals before opening the printable invoice", async () => {
@@ -161,4 +162,43 @@ it("saves and prints a product invoice without item subtitles when the option is
   expect(html).toBe(decodeURIComponent(invoice.pdf_data_url.split(",")[1]));
   expect(html).toContain("<strong>Bathroom sink</strong>");
   expect(html).not.toContain('<div class="muted">Bathroom');
+});
+
+
+it("prints an estimate with the same client pricing but without saving or requesting payment", async () => {
+  mocks.estimate = true;
+  const form = editor({
+    lines: [{ sourceId: "material-a" }],
+    serviceFees: [{ name: "Receiving", amount: "100", taxable: false }],
+    paid: "300",
+    notes: "Legacy invoice payment instructions",
+  });
+  expect(form.save).toBeUndefined();
+  expect(form.download).toBeUndefined();
+  expect(findButton(form.tree, "Generate")).toBeUndefined();
+  const button = findButton(form.tree, "Download / Print Estimate PDF");
+  expect(button.props.disabled).toBe(false);
+  await button.props.onClick();
+  expect(mocks.create).not.toHaveBeenCalled();
+  expect(form.onSaved).not.toHaveBeenCalled();
+  expect(printWindow.print).toHaveBeenCalledOnce();
+  expect(printWindow.document.title).toBe("Bella Vista - Product Estimate.pdf");
+  const html = printWindow.document.write.mock.calls[0][0];
+  expect(html).toContain("PRODUCT ESTIMATE");
+  expect(html).toContain("Bathroom sink");
+  expect(html).toContain("<span>Shipping:</span><span>$10.00</span>");
+  expect(html).toContain("<span>Receiving</span><span>$100.00</span>");
+  expect(html).toContain("<span>Tax:</span><span>$40.00</span>");
+  expect(html).toContain("$650.00");
+  expect(html).not.toMatch(/CLICK HERE TO PAY|Paid:|Balance:|Due:|Legacy invoice payment instructions|PRODUCT INVOICE|\$150\.00/);
+});
+
+it("keeps the estimate draft when the print window is blocked", async () => {
+  mocks.estimate = true;
+  openWindow.mockReturnValue(null);
+  const form = editor();
+  await findButton(form.tree, "Download / Print Estimate PDF").props.onClick();
+  expect(mocks.create).not.toHaveBeenCalled();
+  expect(form.onSaved).not.toHaveBeenCalled();
+  expect(mocks.error).toHaveBeenCalledWith(expect.stringContaining("Allow popups"));
 });

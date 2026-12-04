@@ -756,7 +756,7 @@ function ProcurementPage() {
             <BulkMarkupEditor targets={markupTargets} onApply={applyBulkMarkup} />
           </div>
           <div className="w-full sm:w-auto sm:ml-auto">
-            <label className="eyebrow block mb-2">Invoice</label>
+            <label className="eyebrow block mb-2">Invoices &amp; Estimates</label>
             <div className="flex flex-col sm:flex-row gap-2">
               <ProductInvoiceCreator
                 projectId={selectedProject?.id ?? null}

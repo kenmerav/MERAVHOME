@@ -4,6 +4,7 @@ import { useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { db } from "@/lib/db";
 import { saveAndPrintInvoice } from "@/lib/saveAndPrintInvoice";
+import { printProductEstimate } from "@/lib/printProductEstimate";
 import { normalizeSupabaseImageUrl, supabaseImageTransformUrl } from "@/lib/local-assets";
 import { formatMoney as formatKnownMoney, isKnownPrice, moneyValue, normalizeMoneyInput, parseQuotedLineTotal, type QuotedPricing } from "@/lib/money";
 import { invoiceQuantityInput, invoiceQuantityNumber, invoiceQuantityReady, specQuantityUnit, specQuantityUnitLabel, validSpecQuantityUnit, type SpecQuantityUnit } from "@/lib/specQuantity";
@@ -119,6 +120,7 @@ type ProductInvoiceDraft = {
 };
 
 type ProductInvoiceApprovalFilter = "all" | "approved" | "not_approved" | "declined";
+type ProductDocumentType = "invoice" | "estimate";
 const invalidServiceFeeMessage = "Enter a name and a positive dollar amount for each service fee.";
 
 export function ProductInvoiceCreator({
@@ -128,7 +130,7 @@ export function ProductInvoiceCreator({
   items,
   defaultTaxRate,
   onlyApproved = false,
-  buttonLabel = "Create Product Invoice",
+  buttonLabel = "Create Invoice / Estimate",
   disabled,
   onSaved,
   sourceDraft,
@@ -156,6 +158,9 @@ export function ProductInvoiceCreator({
   const [roomFilter, setRoomFilter] = useState("__all");
   const [categoryFilter, setCategoryFilter] = useState("__all");
   const [newFeeId, setNewFeeId] = useState<string | null>(null);
+  const [documentType, setDocumentType] = useState<ProductDocumentType>("invoice");
+  const [estimateNotes, setEstimateNotes] = useState("");
+  const isEstimate = documentType === "estimate";
   const [draft, setDraft] = useState<ProductInvoiceDraft>(() =>
     makeProductInvoiceDraft({ projectName, clientName, items, defaultTaxRate, onlyApproved, sourceDraft, projectFees }),
   );
@@ -196,7 +201,7 @@ export function ProductInvoiceCreator({
   );
   const invalidServiceFees = totals.serviceFees.length !== draft.serviceFees.length;
   const canCreate = !!projectId && (selectedCount > 0 || totals.serviceFees.length > 0) && totals.total > 0 && invalidQuantities.length === 0 && invalidCurrentPrices.length === 0 && !invalidServiceFees && (!draft.showDesignerDiscount || discount.incomplete === 0);
-  const html = useMemo(() => buildProductInvoiceHtml(draft, totals), [draft, totals]);
+  const html = useMemo(() => buildProductInvoiceHtml(draft, totals, documentType, estimateNotes), [draft, totals, documentType, estimateNotes]);
 
   const updateDraft = (patch: Partial<ProductInvoiceDraft>) =>
     setDraft((current) => ({ ...current, ...patch }));
@@ -230,6 +235,7 @@ export function ProductInvoiceCreator({
   };
 
   const generateStripeLink = async () => {
+    if (isEstimate) return;
     if (invalidServiceFees) return toast.error(invalidServiceFeeMessage);
     if (!canCreate) return toast.error(draft.showDesignerDiscount && discount.incomplete ? "Check prices, quantities and units before showing the discount." : "Add a product or a fee with a client price first.");
     setGeneratingLink(true);
@@ -262,7 +268,7 @@ export function ProductInvoiceCreator({
   };
 
   const saveInvoice = async (download = false) => {
-    if (saveInProgress.current || generatingLink) return;
+    if (isEstimate || saveInProgress.current || generatingLink) return;
     if (!projectId)
       return toast.error("Choose a single project before creating a product invoice.");
     if (invalidServiceFees) return toast.error(invalidServiceFeeMessage);
@@ -326,12 +332,23 @@ export function ProductInvoiceCreator({
     }
   };
 
+  const downloadEstimate = async () => {
+    if (!isEstimate || !canCreate || saveInProgress.current || generatingLink) return;
+    try {
+      await printProductEstimate(html, `${draft.projectName.trim() || "Project"} - Product Estimate`);
+    } catch (error) {
+      toast.error(errorMessage(error, "Could not open the estimate PDF. Please try again."));
+    }
+  };
+
   return (
     <Dialog open={open} onOpenChange={(next) => {
       if (saveInProgress.current || generatingLink) return;
       if (next && !open) {
         setDraft(makeProductInvoiceDraft({ projectName, clientName, items, defaultTaxRate, onlyApproved, sourceDraft, projectFees }));
         setNewFeeId(null);
+        setDocumentType("invoice");
+        setEstimateNotes("");
         setApprovalFilter("all"); setRoomFilter("__all"); setCategoryFilter("__all");
       }
       setOpen(next);
@@ -348,25 +365,39 @@ export function ProductInvoiceCreator({
       <DialogContent className="max-w-[96vw] max-h-[94vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle className="font-display text-3xl font-normal">
-            Create Product Invoice
+            {isEstimate ? "Create Product Estimate" : "Create Product Invoice"}
           </DialogTitle>
         </DialogHeader>
 
         {!projectId && (
           <div className="border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
-            Choose a single project on the Procurement page before creating a product invoice.
+            Choose a single project in Procurement first.
           </div>
         )}
 
         <fieldset disabled={saving || generatingLink} className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_320px] gap-6">
           <div className="space-y-6">
+            <div>
+              <label className="block">
+                <span className="eyebrow mb-2 block">Document type</span>
+                <select
+                  className="border border-border bg-background px-3 py-2 text-sm"
+                  value={documentType}
+                  onChange={(event) => setDocumentType(event.target.value === "estimate" ? "estimate" : "invoice")}
+                >
+                  <option value="invoice">Invoice</option>
+                  <option value="estimate">Estimate</option>
+                </select>
+              </label>
+              {isEstimate && <p className="mt-2 text-sm text-muted-foreground">Export a PDF without saving an invoice or adding a payment link.</p>}
+            </div>
             <button type="button" onClick={addServiceFee} className="inline-flex items-center gap-2 border border-border px-3 py-2 text-sm hover:border-ink lg:hidden">
               <Plus className="h-4 w-4" /> Add Fee
             </button>
             {sourceInvoiceName && <p className="border border-border bg-bone/30 p-3 text-sm">New draft based on {sourceInvoiceName}, with quantity, pricing, and shipping updates from Procurement.</p>}
             {draft.lines.some((line) => line.sourceAvailable === false) && <p role="alert" className="border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">Some saved invoice items no longer have a matching product in Procurement. Review their saved details before creating the new invoice.</p>}
             {draft.lines.some((line) => line.quantity === "TBD") && (
-              <p className="border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">Items with TBD quantities start unchecked. Confirm their quantity before including them in an invoice.</p>
+              <p className="border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">Items with TBD quantities start unchecked. Confirm their quantity before including them.</p>
             )}
             {invalidQuantities.length > 0 && (
               <div role="alert" className="border border-red-200 bg-red-50 p-3 text-sm text-red-800">
@@ -381,11 +412,11 @@ export function ProductInvoiceCreator({
               </div>
             )}
             <section className="grid grid-cols-1 md:grid-cols-3 gap-4">
-              <Field
+              {!isEstimate && <Field
                 label="Invoice Name"
                 value={draft.invoiceName}
                 onChange={(value) => updateDraft({ invoiceName: value })}
-              />
+              />}
               <Field
                 label="Project"
                 value={draft.projectName}
@@ -397,57 +428,61 @@ export function ProductInvoiceCreator({
                 onChange={(value) => updateDraft({ clientName: value })}
               />
               <Field
-                label="Invoice Date"
+                label={isEstimate ? "Estimate Date" : "Invoice Date"}
                 type="date"
                 value={draft.invoiceDate}
                 onChange={(value) => updateDraft({ invoiceDate: value })}
               />
-              <Field
-                label="Due Date"
-                type="date"
-                value={draft.dueDate}
-                onChange={(value) => updateDraft({ dueDate: value })}
-              />
-              <Field
-                label="Terms"
-                value={draft.terms}
-                onChange={(value) => updateDraft({ terms: value })}
-              />
+              {!isEstimate && <>
+                <Field
+                  label="Due Date"
+                  type="date"
+                  value={draft.dueDate}
+                  onChange={(value) => updateDraft({ dueDate: value })}
+                />
+                <Field
+                  label="Terms"
+                  value={draft.terms}
+                  onChange={(value) => updateDraft({ terms: value })}
+                />
+              </>}
               <Field
                 label="Tax Rate"
                 value={draft.taxRate}
                 onChange={(value) => updateDraft({ taxRate: value })}
                 suffix="%"
               />
-              <Field
-                label="Paid"
-                value={draft.paid}
-                onChange={(value) => updateDraft({ paid: value })}
-              />
-              <div>
-                <Label className="eyebrow mb-2 block">Stripe Link</Label>
-                <div className="flex gap-2">
-                  <Input
-                    value={draft.stripeLink}
-                    onChange={(event) => updateDraft({ stripeLink: event.target.value })}
-                  />
-                  <button
-                    type="button"
-                    onClick={generateStripeLink}
-                    disabled={saving || generatingLink || !canCreate}
-                    className="shrink-0 px-4 py-2 border border-border text-sm hover:border-ink disabled:opacity-40"
-                  >
-                    {generatingLink ? "Creating..." : "Generate"}
-                  </button>
+              {!isEstimate && <>
+                <Field
+                  label="Paid"
+                  value={draft.paid}
+                  onChange={(value) => updateDraft({ paid: value })}
+                />
+                <div>
+                  <Label className="eyebrow mb-2 block">Stripe Link</Label>
+                  <div className="flex gap-2">
+                    <Input
+                      value={draft.stripeLink}
+                      onChange={(event) => updateDraft({ stripeLink: event.target.value })}
+                    />
+                    <button
+                      type="button"
+                      onClick={generateStripeLink}
+                      disabled={saving || generatingLink || !canCreate}
+                      className="shrink-0 px-4 py-2 border border-border text-sm hover:border-ink disabled:opacity-40"
+                    >
+                      {generatingLink ? "Creating..." : "Generate"}
+                    </button>
+                  </div>
                 </div>
-              </div>
+              </>}
             </section>
 
             <section className="border border-border">
               <div className="p-4 border-b border-border space-y-4">
                 <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
                   <div>
-                    <div className="eyebrow mb-1">Invoice Items</div>
+                    <div className="eyebrow mb-1">{isEstimate ? "Estimate Items" : "Invoice Items"}</div>
                     <div className="text-sm text-muted-foreground">
                       {selectedCount} selected · {visibleLines.length} visible of{" "}
                       {draft.lines.length} from the current procurement view.
@@ -637,9 +672,9 @@ export function ProductInvoiceCreator({
             <div>
               <Label className="eyebrow mb-2 block">Notes</Label>
               <Textarea
-                value={draft.notes}
-                onChange={(event) => updateDraft({ notes: event.target.value })}
-                placeholder="Optional invoice notes..."
+                value={isEstimate ? estimateNotes : draft.notes}
+                onChange={(event) => isEstimate ? setEstimateNotes(event.target.value) : updateDraft({ notes: event.target.value })}
+                placeholder={isEstimate ? "Optional estimate notes..." : "Optional invoice notes..."}
               />
             </div>
           </div>
@@ -650,7 +685,7 @@ export function ProductInvoiceCreator({
                 checked={draft.showItemSubtitles}
                 onCheckedChange={(checked) => updateDraft({ showItemSubtitles: checked === true })}
               />
-              Show item subtitles on invoice
+              {isEstimate ? "Show item subtitles on estimate" : "Show item subtitles on invoice"}
             </label>
             <label className="flex items-center gap-2 text-sm cursor-pointer">
               <Checkbox
@@ -658,11 +693,11 @@ export function ProductInvoiceCreator({
                 disabled={!draft.showItemSubtitles}
                 onCheckedChange={(checked) => updateDraft({ showVendorNames: checked === true })}
               />
-              Show vendor names on invoice
+              {isEstimate ? "Show vendor names on estimate" : "Show vendor names on invoice"}
             </label>
             <label className="flex items-center gap-2 text-sm cursor-pointer">
               <Checkbox checked={draft.showDesignerDiscount} onCheckedChange={(checked) => updateDraft({ showDesignerDiscount: checked === true })} />
-              Show designer discount on invoice
+              {isEstimate ? "Show designer discount on estimate" : "Show designer discount on invoice"}
             </label>
             {draft.showDesignerDiscount && (discount.incomplete > 0 ? (
               <div role="alert" className="border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
@@ -730,7 +765,7 @@ export function ProductInvoiceCreator({
                       className="text-sm underline-offset-4 hover:underline"
                       onClick={() => updateServiceFees((fees) => fees.filter((entry) => entry.id !== fee.id))}
                     >
-                      {fee.projectFeeId ? "Omit from this invoice" : "Remove"}
+                      {fee.projectFeeId ? (isEstimate ? "Omit from this estimate" : "Omit from this invoice") : "Remove"}
                     </button>
                   </div>
                 </div>
@@ -743,31 +778,42 @@ export function ProductInvoiceCreator({
               <SummaryStat key={fee.id} label={fee.name} value={fee.amount} />
             ))}
             <SummaryStat label={`Tax (${draft.taxRate || "0"}%)`} value={totals.tax} />
-            <SummaryStat label="Total" value={totals.total} strong />
-            <SummaryStat label="Balance" value={totals.balance} strong />
-            <button
-              type="button"
-              onClick={() => saveInvoice(true)}
-              disabled={saving || generatingLink || !canCreate}
-              className="inline-flex w-full items-center justify-center gap-2 px-4 py-3 border border-border text-sm hover:border-ink disabled:opacity-40"
-            >
-              <FileText className="w-4 h-4" /> {saving ? "Saving..." : "Save & Download / Print PDF"}
-            </button>
-            <button
-              type="button"
-              onClick={() => saveInvoice()}
-              disabled={saving || generatingLink || !canCreate}
-              className="inline-flex w-full items-center justify-center gap-2 px-4 py-3 bg-ink text-primary-foreground text-sm disabled:opacity-40"
-            >
-              {saving ? "Saving..." : "Save Invoice"}
-            </button>
+            <SummaryStat label={isEstimate ? "Estimated Total" : "Total"} value={totals.total} strong />
+            {isEstimate ? (
+              <button
+                type="button"
+                onClick={downloadEstimate}
+                disabled={saving || generatingLink || !canCreate}
+                className="inline-flex w-full items-center justify-center gap-2 px-4 py-3 bg-ink text-primary-foreground text-sm disabled:opacity-40"
+              >
+                <FileText className="w-4 h-4" /> Download / Print Estimate PDF
+              </button>
+            ) : <>
+              <SummaryStat label="Balance" value={totals.balance} strong />
+              <button
+                type="button"
+                onClick={() => saveInvoice(true)}
+                disabled={saving || generatingLink || !canCreate}
+                className="inline-flex w-full items-center justify-center gap-2 px-4 py-3 border border-border text-sm hover:border-ink disabled:opacity-40"
+              >
+                <FileText className="w-4 h-4" /> {saving ? "Saving..." : "Save & Download / Print PDF"}
+              </button>
+              <button
+                type="button"
+                onClick={() => saveInvoice()}
+                disabled={saving || generatingLink || !canCreate}
+                className="inline-flex w-full items-center justify-center gap-2 px-4 py-3 bg-ink text-primary-foreground text-sm disabled:opacity-40"
+              >
+                {saving ? "Saving..." : "Save Invoice"}
+              </button>
+            </>}
           </aside>
         </fieldset>
 
         <section>
           <div className="eyebrow mb-3">Live Preview</div>
           <iframe
-            title="Product invoice preview"
+            title={isEstimate ? "Product estimate preview" : "Product invoice preview"}
             srcDoc={html}
             className="h-[720px] w-full border border-border bg-white"
           />
@@ -1092,7 +1138,11 @@ function SummaryStat({ label, value, strong }: { label: string; value: number; s
 export function buildProductInvoiceHtml(
   draft: ProductInvoiceDraft,
   totals: ReturnType<typeof productInvoiceTotals>,
+  documentType: ProductDocumentType = "invoice",
+  estimateNotes = "",
 ) {
+  const isEstimate = documentType === "estimate";
+  const notes = isEstimate ? estimateNotes : draft.notes;
   const selected = draft.lines.filter((line) => line.selected);
   const discount = productInvoiceDiscount(draft.lines);
   const rooms = new Map<string, { name: string; lines: ProductInvoiceLine[] }>();
@@ -1138,7 +1188,7 @@ export function buildProductInvoiceHtml(
 <html>
 <head>
   <meta charset="utf-8" />
-  <title>${escapeHtml(draft.invoiceName || "Product Invoice")}</title>
+  <title>${escapeHtml(isEstimate ? "Product Estimate" : draft.invoiceName || "Product Invoice")}</title>
   <style>
     @page { size: letter; margin: 0.35in; }
     @media print { .page { width: 100% !important; min-height: 0 !important; padding: 0 !important; } }
@@ -1189,15 +1239,15 @@ export function buildProductInvoiceHtml(
         </div>
       </div>
       <div>
-        <div class="title">PRODUCT INVOICE</div>
+        <div class="title">${isEstimate ? "PRODUCT ESTIMATE" : "PRODUCT INVOICE"}</div>
         <div class="meta">
           <strong>Project:</strong><span>${escapeHtml(draft.projectName || "Project")}</span>
           <strong>Date:</strong><span>${escapeHtml(formatDateForInvoice(draft.invoiceDate))}</span>
-          <strong>Due:</strong><span>${escapeHtml(formatDateForInvoice(draft.dueDate) || draft.terms || "Due upon receipt")}</span>
+          ${isEstimate ? "" : `<strong>Due:</strong><span>${escapeHtml(formatDateForInvoice(draft.dueDate) || draft.terms || "Due upon receipt")}</span>`}
         </div>
       </div>
     </section>
-    <div class="invoice-table" role="table" aria-label="Invoice items">${columns}${rows || `<div class="room-heading center">No products selected</div>`}</div>
+    <div class="invoice-table" role="table" aria-label="${isEstimate ? "Estimate" : "Invoice"} items">${columns}${rows || `<div class="room-heading center">No products selected</div>`}</div>
     <section class="summary">
       ${draft.showDesignerDiscount && discount.incomplete === 0 ? `<div class="summary-row"><span>Full retail price:</span><span>${formatMoney(discount.retail)}</span></div>
       <div class="summary-row"><span>Designer discount:</span><span>${formatMoney(discount.discount === 0 ? 0 : -discount.discount)}</span></div>` : ""}
@@ -1205,15 +1255,15 @@ export function buildProductInvoiceHtml(
       <div class="summary-row"><span>Shipping:</span><span>${formatMoney(totals.shipping)}</span></div>
       ${totals.serviceFees.map((fee) => `<div class="summary-row"><span>${escapeHtml(fee.name)}</span><span>${formatMoney(fee.amount)}</span></div>`).join("")}
       <div class="summary-row"><span>Tax:</span><span>${formatMoney(totals.tax)}</span></div>
-      <div class="summary-row"><strong>Total:</strong><strong class="total">${formatMoney(totals.total)}</strong></div>
-      <div class="summary-row"><span>Paid:</span><span>${totals.paid ? formatMoney(totals.paid) : ""}</span></div>
+      <div class="summary-row"><strong>${isEstimate ? "Estimated Total:" : "Total:"}</strong><strong class="total">${formatMoney(totals.total)}</strong></div>
+      ${isEstimate ? `<p class="muted">Estimate only. No payment is due.</p>` : `<div class="summary-row"><span>Paid:</span><span>${totals.paid ? formatMoney(totals.paid) : ""}</span></div>
       <div class="summary-row"><strong>Balance:</strong><strong>${formatMoney(totals.balance)}</strong></div>
       <div class="pay">
         <div>${draft.stripeLink ? `<a href="${escapeHtml(draft.stripeLink)}">CLICK HERE TO PAY</a>` : "CLICK HERE TO PAY"}</div>
         <div>${formatMoney(totals.balance)}</div>
-      </div>
+      </div>`}
     </section>
-    ${draft.notes ? `<section class="notes"><strong>Notes:</strong><br>${escapeHtml(draft.notes).replaceAll("\n", "<br>")}</section>` : ""}
+    ${notes ? `<section class="notes"><strong>Notes:</strong><br>${escapeHtml(notes).replaceAll("\n", "<br>")}</section>` : ""}
   </main>
 </body>
 </html>`;
