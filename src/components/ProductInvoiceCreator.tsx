@@ -898,7 +898,7 @@ export function copyProductInvoiceDraft(base: ProductInvoiceDraft, saved: unknow
       vendor: stringValue(row.vendor, current?.vendor),
       room: stringValue(row.room, current?.room),
       category,
-      imageUrl: stringValue(row.imageUrl, current?.imageUrl),
+      imageUrl: stringValue(row.imageUrl).trim() || current?.imageUrl || "",
       productUrl,
       finish: stringValue(row.finish, current?.finish),
       dimensions: stringValue(row.dimensions, current?.dimensions),

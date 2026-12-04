@@ -122,6 +122,20 @@ describe("starting a new invoice from a saved invoice", () => {
     expect(copied.lines[0]).toMatchObject({ productId: "old-p", quantity: "2", shipping: "$5", sourceAvailable: false });
   });
 
+  it("fills missing saved photos from the matching current item and preserves saved photos", () => {
+    const base = baseDraft();
+    const photo = "https://example.com/current-tile.jpg";
+    base.lines[0].imageUrl = photo;
+    for (const imageUrl of [undefined, "", "   "]) {
+      const copied = copyProductInvoiceDraft(base, { lines: [{ sourceId: "lamp", productId: "p", imageUrl }] });
+      expect(copied.lines[0].imageUrl).toBe(photo);
+      expect(buildProductInvoiceHtml(copied, productInvoiceTotals(copied))).toContain(`src="${photo}"`);
+    }
+    const historical = "https://example.com/original-tile.jpg";
+    expect(copyProductInvoiceDraft(base, { lines: [{ sourceId: "lamp", productId: "p", imageUrl: historical }] }).lines[0].imageUrl).toBe(historical);
+    expect(copyProductInvoiceDraft(base, { lines: [{ sourceId: "lamp", productId: "different", imageUrl: "" }] }).lines[0].imageUrl).toBe("");
+  });
+
   it("keeps saved items that no longer exist in current Procurement", () => {
     const copied = copyProductInvoiceDraft(baseDraft(), { lines: [{ sourceId: "removed", selected: true, name: "Old chair", category: "Furniture", quantity: "2", quantityUnit: "count", unitPrice: "$75" }] });
     expect(copied.lines).toHaveLength(1);
