@@ -63,11 +63,12 @@ it("saves the exact preview and payment totals before opening the printable invo
   finish({ id: "saved-invoice" });
   await pending;
   const [invoice, payments] = mocks.create.mock.calls[0];
-  expect(invoice).toMatchObject({ project_id: "project-a", total_amount: 560, balance_due: 560 });
-  expect(payments[0]).toMatchObject({ project_id: "project-a", amount: 560 });
+  expect(invoice).toMatchObject({ project_id: "project-a", total_amount: 550, balance_due: 550 });
+  expect(payments[0]).toMatchObject({ project_id: "project-a", amount: 550 });
   const printedHtml = printWindow.document.write.mock.calls[0][0];
   expect(printedHtml).toBe(decodeURIComponent(invoice.pdf_data_url.split(",")[1]));
   expect(printedHtml).toContain("Bathroom sink");
+  expect(printedHtml).toContain("<span>Shipping:</span><span>$10.00</span>");
   expect(form.onSaved).toHaveBeenCalledTimes(1);
   expect(form.onSaved).toHaveBeenCalledWith("saved-invoice");
   printWindow.setTimeout.mock.calls[0][0]();

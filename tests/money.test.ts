@@ -159,7 +159,9 @@ describe("procurement totals from the Spec Book", () => {
     expect(totals.retail).toBe(200);
     expect(totals.discount).toBe(40);
     expect(totals.subtotal).toBe(160);
-    expect(totals.total).toBe(186);
+    expect(totals.shipping).toBe(5);
+    expect(totals.tax).toBe(16);
+    expect(totals.total).toBe(181);
   });
 
   it("uses the client price when retail is blank and does not invent discounts for unknown amounts", () => {

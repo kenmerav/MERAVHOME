@@ -30,7 +30,7 @@ describe("starting a new invoice from a saved invoice", () => {
     copied.lines[0].quantity = "4";
     copied.lines[0].unitPrice = "$90";
     expect(saved).toEqual(original);
-    expect(productInvoiceTotals(copied).total).toBe(393.8);
+    expect(productInvoiceTotals(copied)).toMatchObject({ subtotal: 360, shipping: 5, total: 386.6 });
     expect(buildProductInvoiceHtml(copied, productInvoiceTotals(copied))).toContain("Edited lamp");
   });
 
