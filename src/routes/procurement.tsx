@@ -21,6 +21,7 @@ import {
   type MarkupBasis,
 } from "@/lib/money";
 import { normalizeSupabaseImageUrl } from "@/lib/local-assets";
+import { ProjectInvoiceFees, useProjectInvoiceFees } from "@/components/ProjectInvoiceFees";
 import { ProductInvoiceCreator } from "@/components/ProductInvoiceCreator";
 import { ProductInvoiceCosts } from "@/components/ProductInvoiceCosts";
 import type { ProductInvoiceCostLine, ProductInvoiceFee } from "@/lib/productInvoiceProfit";
@@ -519,6 +520,9 @@ function ProcurementPage() {
     projectFilter === "__overall"
       ? null
       : (projectOptions.find((project) => project.id === projectFilter) ?? null);
+  const projectFees = useProjectInvoiceFees(allowed ? selectedProject?.id : undefined);
+  const hasActiveProjectFees = projectFees.data?.some((fee) => fee.active) ?? false;
+  const projectFeesReady = !!projectFees.data && !projectFees.isError;
   const handleProductInvoiceSaved = (invoiceId: string) => {
     setInvoiceFilter(invoiceId);
     void Promise.all([
@@ -761,8 +765,9 @@ function ProcurementPage() {
                 items={selectedProductInvoice ? projectItems : orderableVisibleItems}
                 sourceDraft={selectedProductInvoice?.sourceDraft}
                 sourceInvoiceName={selectedProductInvoice?.name}
+                projectFees={projectFees.data}
                 defaultTaxRate={taxRate}
-                disabled={!selectedProject || (selectedProductInvoice ? selectedProductInvoice.sourceLineCount === 0 : orderableVisibleItems.length === 0)}
+                disabled={!selectedProject || !projectFeesReady || (!hasActiveProjectFees && (selectedProductInvoice ? selectedProductInvoice.sourceLineCount === 0 : orderableVisibleItems.length === 0))}
                 onSaved={handleProductInvoiceSaved}
               />
               <ProductInvoiceCreator
@@ -770,13 +775,20 @@ function ProcurementPage() {
                 projectName={selectedProject?.name ?? ""}
                 clientName={selectedProject?.client_name ?? ""}
                 items={visibleItems}
+                projectFees={projectFees.data}
                 defaultTaxRate={taxRate}
                 onlyApproved
                 buttonLabel="Invoice Approved"
-                disabled={!selectedProject || approvedVisibleItems.length === 0}
+                disabled={!selectedProject || !projectFeesReady || (!hasActiveProjectFees && approvedVisibleItems.length === 0)}
                 onSaved={handleProductInvoiceSaved}
               />
             </div>
+            {selectedProject && projectFeesReady && <div className="mt-2">
+              <ProjectInvoiceFees key={selectedProject.id} projectId={selectedProject.id} rows={projectFees.data ?? []} />
+            </div>}
+            {selectedProject && projectFees.isError && (
+              <button type="button" className="mt-2 text-sm text-red-800 underline" onClick={() => void projectFees.refetch()}>Could not load project fees. Retry</button>
+            )}
             {!selectedProject && (
               <div className="mt-2 text-xs text-muted-foreground">
                 Choose one project to create an invoice.

@@ -294,6 +294,47 @@ export type Database = {
           },
         ]
       }
+      project_invoice_fees: {
+        Row: {
+          id: string
+          project_id: string
+          name: string
+          our_cost: number
+          client_price: number
+          taxable: boolean
+          active: boolean
+          created_at: string
+          revision: number
+        }
+        Insert: {
+          id?: string
+          project_id: string
+          name: string
+          our_cost: number
+          client_price: number
+          taxable?: boolean
+          active?: boolean
+          created_at?: string
+          revision?: number
+        }
+        Update: {
+          name?: string
+          our_cost?: number
+          client_price?: number
+          taxable?: boolean
+          active?: boolean
+          revision?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: "project_invoice_fees_project_id_fkey"
+            columns: ["project_id"]
+            isOneToOne: false
+            referencedRelation: "projects"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       product_invoice_internal_costs: {
         Row: {
           invoice_id: string

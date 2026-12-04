@@ -1,3 +1,4 @@
+import { invoiceFeesFromProject, mergeProjectInvoiceFees, type ProductInvoiceServiceFee, type ProjectInvoiceFee } from "@/lib/projectInvoiceFees";
 import { FileText, Plus } from "lucide-react";
 import { useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -98,13 +99,6 @@ type ProductInvoiceLine = ProductInvoicePricing & ProductInvoiceQuantity & {
   sourceAvailable?: boolean;
 };
 
-type ProductInvoiceServiceFee = {
-  id: string;
-  name: string;
-  amount: string;
-  taxable: boolean;
-};
-
 type ProductInvoiceDraft = {
   invoiceName: string;
   invoiceDate: string;
@@ -139,6 +133,7 @@ export function ProductInvoiceCreator({
   onSaved,
   sourceDraft,
   sourceInvoiceName,
+  projectFees,
 }: {
   projectId: string | null;
   projectName: string;
@@ -151,6 +146,7 @@ export function ProductInvoiceCreator({
   onSaved?: (invoiceId: string) => void;
   sourceDraft?: unknown;
   sourceInvoiceName?: string;
+  projectFees?: readonly ProjectInvoiceFee[];
 }) {
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -161,7 +157,7 @@ export function ProductInvoiceCreator({
   const [categoryFilter, setCategoryFilter] = useState("__all");
   const [newFeeId, setNewFeeId] = useState<string | null>(null);
   const [draft, setDraft] = useState<ProductInvoiceDraft>(() =>
-    makeProductInvoiceDraft({ projectName, clientName, items, defaultTaxRate, onlyApproved, sourceDraft }),
+    makeProductInvoiceDraft({ projectName, clientName, items, defaultTaxRate, onlyApproved, sourceDraft, projectFees }),
   );
 
   const totals = useMemo(() => productInvoiceTotals(draft), [draft]);
@@ -199,7 +195,7 @@ export function ProductInvoiceCreator({
       : !isKnownPrice(line.unitPrice) || !priceMatchesQuantityUnit(line.priceUnit, line.quantityUnit)),
   );
   const invalidServiceFees = totals.serviceFees.length !== draft.serviceFees.length;
-  const canCreate = !!projectId && selectedCount > 0 && totals.total > 0 && invalidQuantities.length === 0 && invalidCurrentPrices.length === 0 && !invalidServiceFees && (!draft.showDesignerDiscount || discount.incomplete === 0);
+  const canCreate = !!projectId && (selectedCount > 0 || totals.serviceFees.length > 0) && totals.total > 0 && invalidQuantities.length === 0 && invalidCurrentPrices.length === 0 && !invalidServiceFees && (!draft.showDesignerDiscount || discount.incomplete === 0);
   const html = useMemo(() => buildProductInvoiceHtml(draft, totals), [draft, totals]);
 
   const updateDraft = (patch: Partial<ProductInvoiceDraft>) =>
@@ -235,7 +231,7 @@ export function ProductInvoiceCreator({
 
   const generateStripeLink = async () => {
     if (invalidServiceFees) return toast.error(invalidServiceFeeMessage);
-    if (!canCreate) return toast.error(draft.showDesignerDiscount && discount.incomplete ? "Check prices, quantities and units before showing the discount." : "Select at least one product with a client price first.");
+    if (!canCreate) return toast.error(draft.showDesignerDiscount && discount.incomplete ? "Check prices, quantities and units before showing the discount." : "Add a product or a fee with a client price first.");
     setGeneratingLink(true);
     try {
       const { data: sessionData } = await supabase.auth.getSession();
@@ -270,7 +266,7 @@ export function ProductInvoiceCreator({
     if (!projectId)
       return toast.error("Choose a single project before creating a product invoice.");
     if (invalidServiceFees) return toast.error(invalidServiceFeeMessage);
-    if (!canCreate) return toast.error(draft.showDesignerDiscount && discount.incomplete ? "Check prices, quantities and units before showing the discount." : "Select products with a client price before saving.");
+    if (!canCreate) return toast.error(draft.showDesignerDiscount && discount.incomplete ? "Check prices, quantities and units before showing the discount." : "Add a product or a fee with a client price before saving.");
     saveInProgress.current = true;
     setSaving(true);
     try {
@@ -334,7 +330,7 @@ export function ProductInvoiceCreator({
     <Dialog open={open} onOpenChange={(next) => {
       if (saveInProgress.current || generatingLink) return;
       if (next && !open) {
-        setDraft(makeProductInvoiceDraft({ projectName, clientName, items, defaultTaxRate, onlyApproved, sourceDraft }));
+        setDraft(makeProductInvoiceDraft({ projectName, clientName, items, defaultTaxRate, onlyApproved, sourceDraft, projectFees }));
         setNewFeeId(null);
         setApprovalFilter("all"); setRoomFilter("__all"); setCategoryFilter("__all");
       }
@@ -696,12 +692,14 @@ export function ProductInvoiceCreator({
               </div>
               {draft.serviceFees.map((fee) => (
                 <div key={fee.id} className="mt-3 space-y-2 border-t border-border pt-3">
+                  {fee.projectFeeId && <p className="text-xs text-muted-foreground">Saved project fee. To change it for future invoices, edit Project Fees in Procurement.</p>}
                   <div className="grid grid-cols-[minmax(0,1fr)_5.5rem] gap-2">
                     <label className="block">
                       <span className="mb-1 block text-xs font-medium">Fee name</span>
                       <Input
                         autoFocus={fee.id === newFeeId}
                         value={fee.name}
+                        readOnly={!!fee.projectFeeId}
                         onChange={(event) => updateServiceFee(fee.id, { name: event.target.value })}
                         placeholder="Installation"
                       />
@@ -711,6 +709,7 @@ export function ProductInvoiceCreator({
                       <Input
                         inputMode="decimal"
                         value={fee.amount}
+                        readOnly={!!fee.projectFeeId}
                         onChange={(event) => updateServiceFee(fee.id, { amount: event.target.value })}
                         placeholder="0.00"
                       />
@@ -720,6 +719,7 @@ export function ProductInvoiceCreator({
                     <label className="flex items-center gap-2 text-sm">
                       <Checkbox
                         checked={fee.taxable}
+                        disabled={!!fee.projectFeeId}
                         onCheckedChange={(checked) => updateServiceFee(fee.id, { taxable: checked === true })}
                       />
                       Taxable
@@ -730,7 +730,7 @@ export function ProductInvoiceCreator({
                       className="text-sm underline-offset-4 hover:underline"
                       onClick={() => updateServiceFees((fees) => fees.filter((entry) => entry.id !== fee.id))}
                     >
-                      Remove
+                      {fee.projectFeeId ? "Omit from this invoice" : "Remove"}
                     </button>
                   </div>
                 </div>
@@ -784,6 +784,7 @@ export function makeProductInvoiceDraft({
   defaultTaxRate,
   onlyApproved,
   sourceDraft,
+  projectFees = [],
 }: {
   projectName: string;
   clientName: string;
@@ -791,6 +792,7 @@ export function makeProductInvoiceDraft({
   defaultTaxRate: string;
   onlyApproved: boolean;
   sourceDraft?: unknown;
+  projectFees?: readonly ProjectInvoiceFee[];
 }): ProductInvoiceDraft {
   const today = new Date().toISOString().slice(0, 10);
   const draft: ProductInvoiceDraft = {
@@ -808,7 +810,7 @@ export function makeProductInvoiceDraft({
     showItemSubtitles: true,
     showVendorNames: true,
     showDesignerDiscount: false,
-    serviceFees: [],
+    serviceFees: invoiceFeesFromProject(projectFees),
     lines: (onlyApproved
       ? items.filter((item) => item.room_product?.approval_status === "approved")
       : items
@@ -940,6 +942,7 @@ export function copyProductInvoiceDraft(base: ProductInvoiceDraft, saved: unknow
           name: stringValue(fee.name),
           amount: stringValue(fee.amount),
           taxable: fee.taxable === true,
+          ...(typeof fee.projectFeeId === "string" ? { projectFeeId: fee.projectFeeId } : {}),
         }];
       })
     : [];
@@ -953,7 +956,7 @@ export function copyProductInvoiceDraft(base: ProductInvoiceDraft, saved: unknow
     showVendorNames: source.showVendorNames !== false,
     showDesignerDiscount: source.showDesignerDiscount === true,
     lines,
-    serviceFees,
+    serviceFees: mergeProjectInvoiceFees(base.serviceFees, serviceFees),
   };
 }
 
