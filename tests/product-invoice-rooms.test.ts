@@ -56,3 +56,17 @@ it("omits invoice-only fields from an estimate, including an existing Stripe lin
   expect(html).not.toMatch(/stripe\.com|Prior invoice title|Private invoice instructions|4\/5\/2027|\$12\.00|\$28\.00|class="pay"/);
   expect(buildProductInvoiceHtml(draft, totals)).toContain(draft.stripeLink);
 });
+
+it("links estimate product titles only when opted in and the URL is a safe product link", () => {
+  const draft = makeInvoice();
+  draft.lines[0] = { ...draft.lines[0], name: "Lamp & Shade", productUrl: "https://vendor.example/lamp?color=white&size=m" };
+  draft.lines[1] = { ...draft.lines[1], productUrl: "javascript:alert(1)" };
+  draft.lines[2] = { ...draft.lines[2], productUrl: "https://private:password@vendor.example/chair" };
+  const totals = productInvoiceTotals(draft);
+  const linked = buildProductInvoiceHtml(draft, totals, "estimate", "", true);
+  expect(linked).toContain('<strong><a class="product-title-link" href="https://vendor.example/lamp?color=white&amp;size=m" target="_blank" rel="noopener noreferrer">Lamp &amp; Shade</a></strong>');
+  expect(linked.match(/<a class="product-title-link"/g)).toHaveLength(1);
+  expect(linked).not.toMatch(/javascript:|private:password/);
+  expect(buildProductInvoiceHtml(draft, totals, "estimate")).toContain("<strong>Lamp &amp; Shade</strong>");
+  expect(buildProductInvoiceHtml(draft, totals)).not.toContain("https://vendor.example");
+});

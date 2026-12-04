@@ -160,6 +160,7 @@ export function ProductInvoiceCreator({
   const [newFeeId, setNewFeeId] = useState<string | null>(null);
   const [documentType, setDocumentType] = useState<ProductDocumentType>("invoice");
   const [estimateNotes, setEstimateNotes] = useState("");
+  const [showEstimateProductLinks, setShowEstimateProductLinks] = useState(false);
   const isEstimate = documentType === "estimate";
   const [draft, setDraft] = useState<ProductInvoiceDraft>(() =>
     makeProductInvoiceDraft({ projectName, clientName, items, defaultTaxRate, onlyApproved, sourceDraft, projectFees }),
@@ -201,7 +202,10 @@ export function ProductInvoiceCreator({
   );
   const invalidServiceFees = totals.serviceFees.length !== draft.serviceFees.length;
   const canCreate = !!projectId && (selectedCount > 0 || totals.serviceFees.length > 0) && totals.total > 0 && invalidQuantities.length === 0 && invalidCurrentPrices.length === 0 && !invalidServiceFees && (!draft.showDesignerDiscount || discount.incomplete === 0);
-  const html = useMemo(() => buildProductInvoiceHtml(draft, totals, documentType, estimateNotes), [draft, totals, documentType, estimateNotes]);
+  const html = useMemo(
+    () => buildProductInvoiceHtml(draft, totals, documentType, estimateNotes, showEstimateProductLinks),
+    [draft, totals, documentType, estimateNotes, showEstimateProductLinks],
+  );
 
   const updateDraft = (patch: Partial<ProductInvoiceDraft>) =>
     setDraft((current) => ({ ...current, ...patch }));
@@ -349,6 +353,7 @@ export function ProductInvoiceCreator({
         setNewFeeId(null);
         setDocumentType("invoice");
         setEstimateNotes("");
+        setShowEstimateProductLinks(false);
         setApprovalFilter("all"); setRoomFilter("__all"); setCategoryFilter("__all");
       }
       setOpen(next);
@@ -680,6 +685,13 @@ export function ProductInvoiceCreator({
           </div>
 
           <aside className="space-y-4">
+            {isEstimate && <label className="flex items-center gap-2 text-sm cursor-pointer">
+              <Checkbox
+                checked={showEstimateProductLinks}
+                onCheckedChange={(checked) => setShowEstimateProductLinks(checked === true)}
+              />
+              Include clickable product links
+            </label>}
             <label className="flex items-center gap-2 text-sm cursor-pointer">
               <Checkbox
                 checked={draft.showItemSubtitles}
@@ -1140,6 +1152,7 @@ export function buildProductInvoiceHtml(
   totals: ReturnType<typeof productInvoiceTotals>,
   documentType: ProductDocumentType = "invoice",
   estimateNotes = "",
+  showEstimateProductLinks = false,
 ) {
   const isEstimate = documentType === "estimate";
   const notes = isEstimate ? estimateNotes : draft.notes;
@@ -1158,6 +1171,8 @@ export function buildProductInvoiceHtml(
   const rows = groupedRooms.map(([, room]) => `
     <div class="room-heading" role="rowheader">${escapeHtml(room.name)}</div>
     ${room.lines.map((line) => {
+      const productLink = isEstimate && showEstimateProductLinks ? estimateProductLink(line.productUrl) : null;
+      const name = escapeHtml(line.name);
       const subtitle = draft.showItemSubtitles !== false
         ? [line.room.trim(), draft.showVendorNames ? line.vendor : "", line.finish].filter(Boolean).join(" - ")
         : "";
@@ -1171,7 +1186,7 @@ export function buildProductInvoiceHtml(
               : `<div class="product-image placeholder"></div>`
           }
           <div>
-            <strong>${escapeHtml(line.name)}</strong>
+            <strong>${productLink ? `<a class="product-title-link" href="${escapeHtml(productLink)}" target="_blank" rel="noopener noreferrer">${name}</a>` : name}</strong>
             ${subtitle ? `<div class="muted">${escapeHtml(subtitle)}</div>` : ""}
           </div>
         </div>
@@ -1222,6 +1237,7 @@ export function buildProductInvoiceHtml(
     .pay div + div { border-left: 1px solid #000; text-align: right; }
     .notes { margin-top: 0.25in; font-size: 12px; line-height: 1.45; }
     a { color: #00f; text-decoration: underline; }
+    .product-title-link { color: inherit; text-underline-offset: 0.15em; }
   </style>
 </head>
 <body>
@@ -1267,6 +1283,16 @@ export function buildProductInvoiceHtml(
   </main>
 </body>
 </html>`;
+}
+
+function estimateProductLink(value: string) {
+  try {
+    const url = new URL(value.trim());
+    if ((url.protocol === "https:" || url.protocol === "http:") && !url.username && !url.password) return url.href;
+  } catch {
+    // Missing or malformed product URLs leave the title as plain text.
+  }
+  return null;
 }
 
 function invoiceThumbnailUrl(url: string) {
