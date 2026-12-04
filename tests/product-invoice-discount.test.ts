@@ -14,15 +14,15 @@ describe("client invoice designer discount", () => {
   it("is off by default and adds retail and discount to the actual invoice when selected", () => {
     const invoice = draft();
     const totals = productInvoiceTotals(invoice);
-    expect(totals.total).toBe(186);
+    expect(totals).toMatchObject({ subtotal: 160, shipping: 5, tax: 16, total: 181 });
     expect(buildProductInvoiceHtml(invoice, totals)).not.toContain("Designer discount:");
     invoice.showDesignerDiscount = true;
     const html = buildProductInvoiceHtml(invoice, totals);
     expect(html).toContain("Full retail price:</span><span>$200.00");
     expect(html).toContain("Designer discount:</span><span>-$40.00");
-    expect(html).toContain("$186.00");
+    expect(html).toContain("$181.00");
     expect(html).not.toContain("$50.00");
-    expect(productInvoiceTotals(invoice).total).toBe(186);
+    expect(productInvoiceTotals(invoice).total).toBe(181);
   });
 
   it("recalculates from selected invoice lines and their edited quantities and prices", () => {
@@ -78,7 +78,7 @@ describe("client invoice designer discount", () => {
     invoice.lines.push({ ...invoice.lines[0], sourceId: "excluded", selected: false,
       quantity: "TBD", unitPrice: "", retailUnitPrice: "", priceUnit: "sq_ft" });
     expect(productInvoiceDiscount(invoice.lines)).toEqual({ retail: 200, discount: 40, incomplete: 0 });
-    expect(productInvoiceTotals(invoice).total).toBe(186);
+    expect(productInvoiceTotals(invoice).total).toBe(181);
     expect(buildProductInvoiceHtml(invoice, productInvoiceTotals(invoice))).toContain("Designer discount:</span><span>-$40.00");
   });
 });
