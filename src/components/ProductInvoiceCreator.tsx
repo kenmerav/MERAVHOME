@@ -117,6 +117,7 @@ type ProductInvoiceDraft = {
   stripeLink: string;
   stripePaymentLinkId: string;
   notes: string;
+  showItemSubtitles: boolean;
   showVendorNames: boolean;
   showDesignerDiscount: boolean;
   lines: ProductInvoiceLine[];
@@ -650,7 +651,15 @@ export function ProductInvoiceCreator({
           <aside className="space-y-4">
             <label className="flex items-center gap-2 text-sm cursor-pointer">
               <Checkbox
+                checked={draft.showItemSubtitles}
+                onCheckedChange={(checked) => updateDraft({ showItemSubtitles: checked === true })}
+              />
+              Show item subtitles on invoice
+            </label>
+            <label className="flex items-center gap-2 text-sm cursor-pointer">
+              <Checkbox
                 checked={draft.showVendorNames}
+                disabled={!draft.showItemSubtitles}
                 onCheckedChange={(checked) => updateDraft({ showVendorNames: checked === true })}
               />
               Show vendor names on invoice
@@ -796,6 +805,7 @@ export function makeProductInvoiceDraft({
     stripeLink: "",
     stripePaymentLinkId: "",
     notes: "",
+    showItemSubtitles: true,
     showVendorNames: true,
     showDesignerDiscount: false,
     serviceFees: [],
@@ -939,6 +949,7 @@ export function copyProductInvoiceDraft(base: ProductInvoiceDraft, saved: unknow
     terms: stringValue(source.terms, base.terms),
     taxRate: stringValue(source.taxRate, base.taxRate),
     notes: stringValue(source.notes),
+    showItemSubtitles: source.showItemSubtitles !== false,
     showVendorNames: source.showVendorNames !== false,
     showDesignerDiscount: source.showDesignerDiscount === true,
     lines,
@@ -1093,7 +1104,11 @@ export function buildProductInvoiceHtml(
   const columns = `<div class="invoice-row column-heading" role="row"><div class="cell" role="columnheader">Product</div><div class="cell" role="columnheader">Qty</div><div class="cell" role="columnheader">Unit Price</div><div class="cell" role="columnheader">Total</div></div>`;
   const rows = groupedRooms.map(([, room]) => `
     <div class="room-heading" role="rowheader">${escapeHtml(room.name)}</div>
-    ${room.lines.map((line) => `
+    ${room.lines.map((line) => {
+      const subtitle = draft.showItemSubtitles !== false
+        ? [line.room.trim(), draft.showVendorNames ? line.vendor : "", line.finish].filter(Boolean).join(" - ")
+        : "";
+      return `
     <div class="invoice-row" role="row">
       <div class="cell" role="cell">
         <div class="product-line">
@@ -1104,7 +1119,7 @@ export function buildProductInvoiceHtml(
           }
           <div>
             <strong>${escapeHtml(line.name)}</strong>
-            <div class="muted">${escapeHtml([line.room.trim(), draft.showVendorNames ? line.vendor : "", line.finish].filter(Boolean).join(" - "))}</div>
+            ${subtitle ? `<div class="muted">${escapeHtml(subtitle)}</div>` : ""}
           </div>
         </div>
       </div>
@@ -1112,7 +1127,8 @@ export function buildProductInvoiceHtml(
       <div class="cell right" role="cell">${line.quotedLineTotal?.trim() ? "Quoted total" : formatMoney(moneyValue(line.unitPrice))}</div>
       <div class="cell right" role="cell">${formatMoney(lineProductSubtotal(line))}</div>
     </div>
-  `).join("")}
+  `;
+    }).join("")}
   `).join("");
 
   return `<!doctype html>

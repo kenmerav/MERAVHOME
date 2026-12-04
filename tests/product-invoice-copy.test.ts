@@ -147,3 +147,30 @@ describe("starting a new invoice from a saved invoice", () => {
     expect(copied.lines[0]).toMatchObject({ name: "Saved lamp", unitPrice: "$150", retailUnitPrice: "$180", priceUnit: "unit" });
   });
 });
+
+describe("optional invoice item subtitles", () => {
+  it("shows room, vendor and finish by default, including when copying older invoices", () => {
+    const base = baseDraft();
+    Object.assign(base.lines[0], { room: "Dining Room", vendor: "Example Vendor", finish: "Top-Grain Leather" });
+    const older = copyProductInvoiceDraft(base, { lines: base.lines });
+    expect(older.showItemSubtitles).toBe(true);
+    const totals = productInvoiceTotals(older);
+    expect(buildProductInvoiceHtml(older, totals)).toContain('<div class="muted">Dining Room - Example Vendor - Top-Grain Leather</div>');
+    expect(buildProductInvoiceHtml({ ...older, showVendorNames: false }, totals)).toContain('<div class="muted">Dining Room - Top-Grain Leather</div>');
+  });
+
+  it("persists the off setting when copied and hides only the subtitle, not the room heading or amounts", () => {
+    const base = baseDraft();
+    Object.assign(base.lines[0], { name: "Dining Chair", room: "Dining Room", vendor: "Example Vendor", finish: "Top-Grain Leather" });
+    const copied = copyProductInvoiceDraft(base, { ...base, showItemSubtitles: false });
+    expect(copied.showItemSubtitles).toBe(false);
+    const totals = productInvoiceTotals(copied);
+    expect(totals).toEqual(productInvoiceTotals({ ...copied, showItemSubtitles: true }));
+    const html = buildProductInvoiceHtml(copied, totals);
+    expect(html).toContain('<div class="room-heading" role="rowheader">Dining Room</div>');
+    expect(html).toContain("<strong>Dining Chair</strong>");
+    expect(html).not.toContain('<div class="muted">Dining Room');
+    expect(html).not.toContain("Top-Grain Leather");
+    expect(html).not.toContain("Example Vendor");
+  });
+});

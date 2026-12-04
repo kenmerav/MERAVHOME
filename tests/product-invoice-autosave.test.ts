@@ -148,3 +148,17 @@ it.each([
   expect(mocks.create).not.toHaveBeenCalled();
   expect(mocks.error).toHaveBeenCalledWith(expect.stringContaining("service fee"));
 });
+
+it("saves and prints a product invoice without item subtitles when the option is off", async () => {
+  const form = editor({
+    showItemSubtitles: false,
+    lines: [{ sourceId: "material-a", productId: "product-a", name: "Bathroom sink", room: "Bathroom", finish: "White" }],
+  });
+  await form.download();
+  const [invoice] = mocks.create.mock.calls[0];
+  expect(JSON.parse(invoice.raw_text).draft.showItemSubtitles).toBe(false);
+  const html = printWindow.document.write.mock.calls[0][0];
+  expect(html).toBe(decodeURIComponent(invoice.pdf_data_url.split(",")[1]));
+  expect(html).toContain("<strong>Bathroom sink</strong>");
+  expect(html).not.toContain('<div class="muted">Bathroom');
+});
