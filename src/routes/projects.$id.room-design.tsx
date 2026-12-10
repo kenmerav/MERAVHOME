@@ -141,7 +141,10 @@ import {
   type RoomDesignWorkflowState,
   type RoomDesignSelection,
 } from "@/lib/roomDesignWorkflow";
-import { canUseRoomDesign, canUseRenderingStudio } from "@/lib/permissions";
+import { canUseRoomDesign, canUseRenderingStudio, canViewProcurement } from "@/lib/permissions";
+import { DesignBoardSendReview, type BoardSendReviewSnapshot } from "@/components/DesignBoardSendReview";
+import { boardReviewFindings, isSampleCandidate, sampleVariant } from "@/lib/boardSampleReview";
+import { listStudioSamples } from "@/lib/studioSamples";
 import { cleanProductDetail, productColorFinish } from "@/lib/productDetails";
 import {
   productAwareQuantityUnit,
@@ -2492,6 +2495,9 @@ function RoomDesignWorkflow({
               )}
               {step === 2 && (
                 <BoardStep
+                  key={roomId}
+                  mayReviewSamples={canViewProcurement(profile)}
+                  roomMaterials={materialItems.filter((item) => item.room_id === roomId && !item.not_needed)}
                   renderingEnabled={renderingEnabled}
                   selections={selections}
                   projectRooms={projectRenderRooms}
@@ -3789,6 +3795,8 @@ function FullProjectBoardOverview({
 }
 
 function BoardStep({
+  mayReviewSamples,
+  roomMaterials,
   renderingEnabled,
   selections,
   projectRooms,
@@ -3809,6 +3817,8 @@ function BoardStep({
   onContinue,
 }: {
   renderingEnabled: boolean;
+  mayReviewSamples: boolean;
+  roomMaterials: Awaited<ReturnType<typeof db.listMaterialItemsByProject>>;
   selections: DemoSelection[];
   projectRooms: ProjectRenderRoom[];
   ready: boolean;
@@ -3865,6 +3875,11 @@ function BoardStep({
     status: "idle" | "saving" | "saved" | "error";
     message?: string;
   }>({ status: "idle" });
+  const [boardSendReview,setBoardSendReview] = useState<BoardSendReviewSnapshot|null>(null);
+  const reviewItemEditor = useRef<HTMLDivElement>(null);
+  const [reviewLoading,setReviewLoading] = useState(false);
+  const reviewLock = useRef(false);
+  const deferredOpen = useRef(false);
   const selectedSelection = selections.find((selection) => selection.id === selectedId);
   const cuttableSelections = selections.filter(
     (selection) => selection.imageUrl && !isStudioMaterialSwatch(selection.category),
@@ -3927,13 +3942,50 @@ function BoardStep({
     }
   };
 
-  const openFullProjectBoard = async () => {
+  const completeBoardSend = async () => {
     const saved = await populateCurrentRoomBoard();
-    if (!saved) return;
-    window.location.assign(
-      `/projects/${encodeURIComponent(projectId)}/design-boards?roomId=${encodeURIComponent(roomId)}`,
-    );
+    if (saved && deferredOpen.current) {
+      window.location.assign(
+        `/projects/${encodeURIComponent(projectId)}/design-boards?roomId=${encodeURIComponent(roomId)}`,
+      );
+    }
+    return saved;
   };
+
+  const requestBoardSend = async (openAfter: boolean) => {
+    if (reviewLock.current || populateState.status === "saving") return;
+    reviewLock.current = true;
+    deferredOpen.current = openAfter;
+    setReviewLoading(true);
+    try {
+      const eligible = orderedSelections.filter(s=>s.state!=="draft" && !!s.imageUrl);
+      if(!eligible.length){await completeBoardSend();return}
+      const inventory = roomMaterials.map(item=>({
+        roomId:item.room_id,label:item.item_label,category:item.category,notes:item.notes,
+        productUrl:item.product_url || item.product?.product_url,productName:item.product?.name || item.client_product_name,
+      }));
+      const catalog = new Map(roomMaterials.flatMap(m=>m.product ? [[m.product.id,m.product] as const] : []));
+      const findings = boardReviewFindings(eligible,roomId,inventory,s=>s.productId?catalog.get(s.productId):undefined);
+      const candidates = mayReviewSamples ? eligible.filter(isSampleCandidate) : [];
+      let existing:BoardSendReviewSnapshot["existing"]=[];
+      let sampleError=false;
+      if(candidates.length){
+        try{existing=await listStudioSamples()}catch{sampleError=true}
+      }
+      const openSample = candidates.some(item=>{
+        const variant=sampleVariant(item);
+        return !variant || !existing.some(row=>row.source_key===variant.source_key && row.status==="on_hand");
+      });
+      if(findings.length || openSample || sampleError){
+        setBoardSendReview({findings,candidates,existing,sampleError});
+      }else{
+        await completeBoardSend();
+      }
+    }finally{
+      setReviewLoading(false);reviewLock.current=false;
+    }
+  };
+  const openFullProjectBoard = () => requestBoardSend(true);
 
   useEffect(() => {
     const boardRoomKey = `${projectId}:${roomId}`;
@@ -4194,28 +4246,38 @@ function BoardStep({
         </Button>
       }
     >
+      {boardSendReview && <DesignBoardSendReview review={boardSendReview} projectId={projectId} roomName={roomName}
+        onClose={()=>setBoardSendReview(null)} onSend={completeBoardSend} onEdit={(itemId)=>{
+          setBoardSendReview(null);
+          const item = orderedSelections.find((selection) => selection.id === itemId);
+          if (item) {
+            selectForReplacement(item);
+            requestAnimationFrame(() => {
+              reviewItemEditor.current?.scrollIntoView({ block: "start" });
+              reviewItemEditor.current?.focus({ preventScroll: true });
+            });
+          }
+        }} />}
       <div className="mb-4 border border-border bg-bone/25 p-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap gap-2">
             <Button
               size="sm"
-              onClick={() => void populateCurrentRoomBoard()}
-              disabled={!selections.length || populateState.status === "saving"}
+              onClick={() => void requestBoardSend(false)}
+              disabled={!selections.length || populateState.status === "saving" || reviewLoading}
             >
               {populateState.status === "saving" ? (
                 <RefreshCw className="animate-spin" />
               ) : (
                 <LayoutTemplate />
               )}
-              {populateState.status === "saved" || initialStudioPageCount > 0
-                ? "Update Studio Design Board"
-                : "Populate Studio Design Board"}
+              {reviewLoading ? "Checking board…" : "Send to Design Board"}
             </Button>
             <Button
               size="sm"
               variant="outline"
               onClick={() => void openFullProjectBoard()}
-              disabled={!selections.length || populateState.status === "saving"}
+              disabled={!selections.length || populateState.status === "saving" || reviewLoading}
             >
               Open Full Project Board <ExternalLink />
             </Button>
@@ -4334,7 +4396,7 @@ function BoardStep({
         )}
       </div>
       {!showFullProjectBoard && selectedSelection && (
-        <div className="mb-4 border border-border bg-background p-4 shadow-sm">
+        <div ref={reviewItemEditor} tabIndex={-1} className="mb-4 border border-border bg-background p-4 shadow-sm">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
               <div className="text-[10px] font-semibold uppercase tracking-[.18em] text-muted-foreground">
@@ -4545,7 +4607,7 @@ function BoardStep({
           <Button
             variant="outline"
             onClick={() => void openFullProjectBoard()}
-            disabled={!selections.length || populateState.status === "saving"}
+            disabled={!selections.length || populateState.status === "saving" || reviewLoading}
           >
             Open full manual editor <ExternalLink />
           </Button>

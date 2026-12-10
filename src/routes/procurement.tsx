@@ -24,6 +24,7 @@ import { normalizeSupabaseImageUrl } from "@/lib/local-assets";
 import { ProjectInvoiceFees, useProjectInvoiceFees } from "@/components/ProjectInvoiceFees";
 import { listProcurementEstimates, procurementEstimatesKey } from "@/lib/procurementEstimates";
 import { ProductInvoiceCreator } from "@/components/ProductInvoiceCreator";
+import { ProcurementSamples } from "@/components/ProcurementSamples";
 import { ProductInvoiceCosts } from "@/components/ProductInvoiceCosts";
 import type { ProductInvoiceCostLine, ProductInvoiceFee } from "@/lib/productInvoiceProfit";
 import { SpecQuantityEditor } from "@/components/SpecQuantityEditor";
@@ -105,6 +106,7 @@ export const Route = createFileRoute("/procurement")({
   head: () => ({ meta: [{ title: "Procurement — MERAV Studio" }] }),
   validateSearch: (search: Record<string, unknown>) => ({
     project: typeof search.project === "string" ? search.project : undefined,
+    tab: search.tab === "samples" ? "samples" as const : undefined,
   }),
   component: ProcurementPage,
 });
@@ -112,6 +114,7 @@ export const Route = createFileRoute("/procurement")({
 function ProcurementPage() {
   const qc = useQueryClient();
   const search = Route.useSearch();
+  const [showSamples,setShowSamples] = useState(search.tab === "samples");
   const [projectFilter, setProjectFilter] = useState(search.project ?? "__overall");
   const [roomFilters, setRoomFilters] = useState<string[]>([]);
   const [categoryFilters, setCategoryFilters] = useState<string[]>([]);
@@ -621,6 +624,11 @@ function ProcurementPage() {
           </p>
         </div>
 
+        <div className="mb-5 flex flex-wrap gap-2" aria-label="Procurement view">
+          <button type="button" aria-pressed={!showSamples} className="rounded border px-3 py-2 text-sm aria-pressed:bg-ink aria-pressed:text-white" onClick={()=>setShowSamples(false)}>Product orders</button>
+          <button type="button" aria-pressed={showSamples} className="rounded border px-3 py-2 text-sm aria-pressed:bg-ink aria-pressed:text-white" onClick={()=>setShowSamples(true)}>Samples</button>
+        </div>
+        {showSamples ? <ProcurementSamples projectId={search.project} projects={projectOptions}/> : <>
         {selectedProductInvoice && (
           <div className="mb-6">
             <SavedProductInvoiceTotals invoice={selectedProductInvoice} />
@@ -1140,6 +1148,7 @@ function ProcurementPage() {
             )}
           </div>
         </div>
+        </>}
       </div>
     </AppShell>
   );

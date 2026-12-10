@@ -14,6 +14,71 @@ export type Database = {
   }
   public: {
     Tables: {
+      studio_sample_requests: {
+        Row: {
+          id: string
+          project_id: string | null
+          room_name: string
+          source_key: string
+          product_name: string
+          product_sku: string
+          finish: string
+          vendor: string
+          variant_size: string
+          product_url: string
+          sample_sku: string | null
+          status: string
+          order_number: string | null
+          tracking_url: string | null
+          location: string | null
+          updated_at: string
+        }
+        Insert: {
+          id?: string
+          project_id: string | null
+          room_name: string
+          source_key: string
+          product_name: string
+          product_sku: string
+          finish: string
+          vendor: string
+          variant_size?: string
+          product_url: string
+          sample_sku?: string | null
+          status?: string
+          order_number?: string | null
+          tracking_url?: string | null
+          location?: string | null
+          updated_at?: string
+        }
+        Update: {
+          id?: string
+          project_id?: string | null
+          room_name?: string
+          source_key?: string
+          product_name?: string
+          product_sku?: string
+          finish?: string
+          vendor?: string
+          variant_size?: string
+          product_url?: string
+          sample_sku?: string | null
+          status?: string
+          order_number?: string | null
+          tracking_url?: string | null
+          location?: string | null
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "studio_sample_requests_project_id_fkey"
+            columns: ["project_id"]
+            isOneToOne: false
+            referencedRelation: "projects"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       employee_time_entries: {
         Row: {
           created_at: string
