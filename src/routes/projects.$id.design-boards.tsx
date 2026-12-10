@@ -150,6 +150,15 @@ import {
   isBoardTileSelection,
 } from "@/lib/boardTileInstallation";
 import { roomDesignTileFields, updateRoomDesignTileNotes } from "@/lib/roomDesignTile";
+import { boardCompanionFindings, boardFinalFinishFindings, type BoardFinalFinding, type BoardFinalSelection } from "@/lib/boardFinalDetails";
+
+type BoardFinalReviewRow = BoardFinalFinding & {
+  roomId: string;
+  pageId: string;
+  elementId: string;
+  label: string;
+  roomName: string;
+};
 
 type BoardElementType = "image" | "text" | "shape";
 
@@ -773,6 +782,7 @@ function ProjectDesignBoardsPage() {
     scope: "page" | "board";
     pageIds: string[];
     changedLayers: Set<string>;
+    finalDetails: BoardFinalReviewRow[];
   } | null>(null);
   const [exportingPdf, setExportingPdf] = useState(false);
   const [activeUsers, setActiveUsers] = useState<ActiveBoardUser[]>([]);
@@ -2365,6 +2375,43 @@ function ProjectDesignBoardsPage() {
         }
       >();
 
+      const finalRows: BoardFinalReviewRow[] = [];
+      const finalInventory: BoardFinalSelection[] = [];
+      const boardSelection = (element: BoardElement, page: BoardPage, product?: Product | null): BoardFinalSelection | null => {
+        const room = resolveMaterialRoom(element, page);
+        if (!room) return null;
+        const selection = {
+          roomId: room.id,
+          label: imageMaterialLabel(element),
+          category: element.materialCategory || product?.category,
+          notes: element.notes,
+          productUrl: boardElementProductUrlForMaterialSync(element, product),
+          productName: product?.name,
+        };
+        return selection.label && (selection.productUrl || selection.productName) ? selection : null;
+      };
+      if (!options.proceedWithMissing) {
+        const liveElementIds = new Set<string>();
+        for (const page of boardAtStart) {
+          if (page.hidden || page.roomApprovalStatus === "declined") continue;
+          for (const element of page.elements) {
+            if (element.type !== "image" || element.materialExcludeFromMaterials || element.visible === false) continue;
+            const product = latestBoardProduct(element.materialItemId, element.productId, currentMaterials,
+              element.productId ? productById.get(element.productId) : null);
+            const selection = boardSelection(element, page, product);
+            if (selection) {
+              finalInventory.push(selection);
+              liveElementIds.add(element.id);
+            }
+          }
+        }
+        for (const item of currentMaterials) {
+          if (item.not_needed || (item.source_board_element_id && liveElementIds.has(item.source_board_element_id))) continue;
+          if (!item.product_url && !item.product_id) continue;
+          finalInventory.push({ roomId: item.room_id, label: item.item_label, category: item.category,
+            notes: item.notes, productUrl: item.product_url, productName: item.product?.name });
+        }
+      }
       for (const page of targetPages) {
         const previous = page.materialsSyncSnapshot;
         const previousById = new Map(previous?.materialImages.map((item) => [item.id, item]));
@@ -2407,6 +2454,30 @@ function ProjectDesignBoardsPage() {
             before, layer, previousRoomId, room?.id ?? null, Boolean(existing), restored,
           );
           if (!pending) unchanged += 1;
+          if (!options.proceedWithMissing && room && !page.hidden && page.roomApprovalStatus !== "declined" && element.visible !== false) {
+            const selection = boardSelection(element, page, linkedProduct);
+            if (selection) {
+              const previousColors = [existing?.color?.trim(), existing?.product?.finish?.trim()]
+                .filter((value): value is string => Boolean(value));
+              const observedProductFinish = [...new Map(previousColors.map((value) => [value.toLowerCase(), value])).values()].join(" / ");
+              const cachedPhotoMismatch = existing?.finish_check_status === "possible_mismatch"
+                && Boolean(element.src && finish)
+                && existing.finish_check_image_url === element.src
+                && existing.finish_check_product_finish === observedProductFinish
+                && existing.color?.trim().toLowerCase() === finish.toLowerCase()
+                && (existing.product_url || existing.product?.product_url) === productUrl;
+              const findings = [
+                ...boardFinalFinishFindings({ item: selection, finish, catalogFinish: linkedProduct?.finish,
+                  catalogUrl: linkedProduct?.product_url, cachedPhotoMismatch }),
+                ...boardCompanionFindings(selection, finalInventory),
+              ];
+              for (const row of findings) {
+                if (row.action === "confirm" && finalRows.some((prior) => prior.roomId === room.id && prior.title === row.title
+                  && /(?:shower drain|towel hooks|paper holder)/i.test(row.title))) continue;
+                finalRows.push({ ...row, pageId: page.id, elementId: element.id, label: itemLabel, roomName: room.name, roomId: room.id });
+              }
+            }
+          }
           const missingInfo = pending ? imageMaterialReadinessIssues(element, page) : [];
           if (missingInfo.length) changedLayers.add(`${page.id}:${element.id}`);
           if (!room || (missingInfo.length && !options.proceedWithMissing)) {
@@ -2458,9 +2529,8 @@ function ProjectDesignBoardsPage() {
         }
       }
 
-      if (changedLayers.size && !options.proceedWithMissing) {
-        setPendingMaterialSend({ scope, pageIds: targetPages.map((page) => page.id), changedLayers });
-        toast.error(`${changedLayers.size} changed item${changedLayers.size === 1 ? "" : "s"} need material review.`);
+      if ((changedLayers.size || finalRows.length) && !options.proceedWithMissing) {
+        setPendingMaterialSend({ scope, pageIds: targetPages.map((page) => page.id), changedLayers, finalDetails: finalRows });
         return;
       }
       const existingGroups = new Map<string, typeof groups extends Map<string, infer G> ? G[] : never>();
@@ -4905,14 +4975,11 @@ function ProjectDesignBoardsPage() {
                   Some Items Need Review
                 </DialogTitle>
                 <DialogDescription>
-                  {pendingMaterialIssues.length} item
-                  {pendingMaterialIssues.length === 1 ? "" : "s"} on this{" "}
-                  {pendingMaterialSend?.scope === "board" ? "board" : "page"} are missing material
-                  info or need final approval. You can fix them now, or send the items anyway
-                  and come back to this list later.
+                  Check missing information, companion parts and possible finish mismatches before sending.
+                  Warnings do not add or change any selections on their own.
                 </DialogDescription>
               </DialogHeader>
-              <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+              {pendingMaterialIssues.length > 0 && <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
                 <div className="flex items-center gap-2 font-medium">
                   <AlertTriangle className="h-4 w-4" />
                   Review needed before the final spec is clean
@@ -4926,8 +4993,26 @@ function ProjectDesignBoardsPage() {
                   {formatSkippedMaterialReasons(pendingMaterialIssueCounts) ||
                     (pendingTileCount === 0 ? "Some images need material info." : null)}
                 </div>
-              </div>
-              <div className="max-h-72 divide-y divide-stone-100 overflow-y-auto border border-stone-200">
+              </div>}
+              <div className="max-h-[52vh] divide-y divide-stone-100 overflow-y-auto border border-stone-200">
+                {pendingMaterialSend?.finalDetails.map((finding) => {
+                  const element = pages.find((page) => page.id === finding.pageId)?.elements.find((item) => item.id === finding.elementId);
+                  return <div key={`${finding.pageId}:${finding.elementId}:${finding.title}`} className="px-3 py-2">
+                    <div className="text-sm font-medium text-ink">{finding.title} · {finding.label}</div>
+                    <div className="text-xs text-stone-500">{finding.roomName}</div>
+                    <p className="my-1 text-xs text-stone-700">{finding.detail}</p>
+                    {finding.action === "finish" && element && (
+                      <label className="block max-w-xs text-xs text-stone-600">
+                        Color / finish
+                        <MissingMaterialInfoDraftInput
+                          value={element.materialFinish ?? element.finish ?? ""}
+                          onCommit={(value) => updateElement(element.id, { materialFinish: value }, finding.pageId)}
+                          placeholder="Exact finish"
+                        />
+                      </label>
+                    )}
+                  </div>;
+                })}
                 {pendingMaterialIssues.slice(0, 8).map((item) => (
                   <div
                     key={`${item.pageId}:${item.element.id}`}
@@ -4975,13 +5060,22 @@ function ProjectDesignBoardsPage() {
                 )}
               </div>
               <div className="flex flex-wrap justify-end gap-2">
-                <button
+                {Boolean(pendingMaterialSend?.finalDetails.length) && <button
+                  type="button"
+                  onClick={() => {
+                    if (pendingMaterialSend) void sendMaterialsForPages(
+                      pendingMaterialSendPages, pendingMaterialSend.scope,
+                    );
+                  }}
+                  className="inline-flex items-center justify-center border border-stone-300 bg-white px-4 py-2 text-sm transition hover:border-ink"
+                >Recheck Details</button>}
+                {pendingMaterialIssues.length > 0 && <button
                   type="button"
                   onClick={reviewPendingMaterialSend}
                   className="inline-flex items-center justify-center border border-stone-300 bg-white px-4 py-2 text-sm transition hover:border-ink"
                 >
                   Review Items
-                </button>
+                </button>}
                 <button
                   type="button"
                   onClick={proceedWithPendingMaterialSend}
