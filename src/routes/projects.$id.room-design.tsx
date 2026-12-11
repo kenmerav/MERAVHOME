@@ -1,3 +1,4 @@
+import { toast } from "sonner";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { strToU8, zipSync } from "fflate";
@@ -143,6 +144,11 @@ import {
 } from "@/lib/roomDesignWorkflow";
 import { canUseRoomDesign, canUseRenderingStudio, canViewProcurement } from "@/lib/permissions";
 import { DesignBoardSendReview, type BoardSendReviewSnapshot } from "@/components/DesignBoardSendReview";
+import { ShowerDrainSuggestions } from "@/components/ShowerDrainSuggestions";
+import { productWebLink, showerFaucetLabel } from "@/lib/showerDrainSuggestions";
+import { SelectionDetailsPrompt } from "@/components/SelectionDetailsPrompt";
+import { boardCompanionFindings, type BoardFinalFinding } from "@/lib/boardFinalDetails";
+import { roomDesignTileRequiredDetails, roomDesignTileSurface } from "@/lib/roomDesignTile";
 import { boardReviewFindings, isSampleCandidate, sampleVariant } from "@/lib/boardSampleReview";
 import { listStudioSamples } from "@/lib/studioSamples";
 import { cleanProductDetail, productColorFinish } from "@/lib/productDetails";
@@ -2822,6 +2828,24 @@ function StartStep(props: {
             i.decision?.disposition === "not-needed",
         ),
     );
+  const [pickPrompt, setPickPrompt] = useState<{
+    roomId: string; id: string; tile: boolean; findings: BoardFinalFinding[];
+  } | null>(null);
+  const focusedUrl = useRef("");
+  const reviewPick = (item: DemoLink, materialCategory?: string) => {
+    if (showerFaucetLabel(item.category) && !productWebLink(item.url)) return;
+    const toSelection = (link: DemoLink) => ({
+      roomId: props.roomId, label: link.category, productName: link.catalogProductName,
+      productUrl: link.url, notes: link.notes,
+    });
+    const inventory = props.links.filter((link) => link.productId || link.url || isNotNeeded(link))
+      .map(toSelection);
+    const findings = boardCompanionFindings(toSelection(item), inventory);
+    const tile = roomDesignTileSurface({ ...item, materialCategory }) === "tile" &&
+      roomDesignTileRequiredDetails(item.notes).length > 0;
+    if (tile || findings.length) setPickPrompt({ roomId: props.roomId, id: item.id, tile, findings });
+  };
+  const promptedLink = pickPrompt?.roomId === props.roomId && props.links.find((link) => link.id === pickPrompt.id);
   const sortedLinks = [...props.links].sort((left, right) =>
     left.category.localeCompare(right.category, "en", { sensitivity: "base", numeric: true }),
   );
@@ -2886,6 +2910,28 @@ function StartStep(props: {
 
   return (
     <div>
+      {pickPrompt && promptedLink && (
+        <SelectionDetailsPrompt name={promptedLink.category} findings={pickPrompt.findings}
+          onClose={() => setPickPrompt(null)}>
+          {pickPrompt.findings.some(f => f.title === "Check shower drain assembly") && productWebLink(promptedLink.url) &&
+            <ShowerDrainSuggestions url={productWebLink(promptedLink.url)} onAdd={(product) => {
+              const available = props.links.find(link => /^shower drain$/i.test(link.category) &&
+                !link.productId && !link.url.trim() && !isNotNeeded(link));
+              const drain: DemoLink = {
+                ...(available ?? { id: `custom-${crypto.randomUUID()}`, category: "Shower Drain",
+                  group: promptedLink.group, custom: true, notes: "" }),
+                quantity: available?.quantity ?? 1, productId: product.id,
+                catalogProductName: product.name, url: product.product_url || "",
+              };
+              props.onLinks(available ? props.links.map(link => link.id === available.id ? drain : link) : [...props.links, drain]);
+              setPickPrompt(null);
+              toast.success("Shower drain added to the room checklist.");
+            }} />}
+          {pickPrompt.tile && <RoomDesignTileFields initiallyExpanded category="Tile" productName={promptedLink.catalogProductName}
+            notes={promptedLink.notes} onChange={(notes) => props.onLinks(props.links.map((link) =>
+              link.id === promptedLink.id ? { ...link, notes } : link))} />}
+        </SelectionDetailsPrompt>
+      )}
       <div className="border-b border-border p-6">
         <div className="eyebrow">Choose how you want to design</div>
         <h2 className="mt-2 font-display text-4xl">Three ways in. One room selection set.</h2>
@@ -3184,6 +3230,10 @@ function StartStep(props: {
                   <>
                     <Input
                       aria-label={`${item.category} product link`}
+                      onFocus={() => { focusedUrl.current = item.url.trim(); }}
+                      onBlur={() => {
+                        if (item.url.trim() !== focusedUrl.current && /^https?:\/\/[^\s/]+/i.test(item.url.trim())) reviewPick(item);
+                      }}
                       value={item.url}
                       disabled={props.gathering || isNotNeeded(item)}
                       onChange={(event) => {
@@ -3213,6 +3263,7 @@ function StartStep(props: {
                           catalogProductName: product.name,
                           url: product.product_url || "",
                         };
+                        reviewPick(next, product.category ?? undefined);
                         props.onLinks(
                           props.links.map((link) => (link.id === item.id ? next : link)),
                         );

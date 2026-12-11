@@ -17,6 +17,7 @@ export function RoomDesignTileFields({
   onChange,
   disabled = false,
   productSource = "",
+  initiallyExpanded = false,
 }: {
   category: string;
   productName?: string;
@@ -24,8 +25,9 @@ export function RoomDesignTileFields({
   onChange: (notes: string) => void;
   disabled?: boolean;
   productSource?: string;
+  initiallyExpanded?: boolean;
 }) {
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(initiallyExpanded);
   const previousSource = useRef(productSource);
   useEffect(() => {
     if (productSource !== previousSource.current && productSource.trim()) setExpanded(true);

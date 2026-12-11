@@ -150,6 +150,9 @@ import {
   isBoardTileSelection,
 } from "@/lib/boardTileInstallation";
 import { roomDesignTileFields, updateRoomDesignTileNotes } from "@/lib/roomDesignTile";
+import { ShowerDrainSuggestions } from "@/components/ShowerDrainSuggestions";
+import { showerFaucetLabel, productWebLink } from "@/lib/showerDrainSuggestions";
+import { SelectionDetailsPrompt } from "@/components/SelectionDetailsPrompt";
 import { boardCompanionFindings, boardFinalFinishFindings, type BoardFinalFinding, type BoardFinalSelection } from "@/lib/boardFinalDetails";
 
 type BoardFinalReviewRow = BoardFinalFinding & {
@@ -755,6 +758,12 @@ function ProjectDesignBoardsPage() {
   const [dragMode, setDragMode] = useState<DragMode>(null);
   const [selectionMarquee, setSelectionMarquee] = useState<SelectionMarquee>(null);
   const [boardScale, setBoardScale] = useState(1);
+  const catalogSearchInput = useRef<HTMLInputElement>(null);
+  const promptedTiles = useRef(new Set<string>());
+  const reviewedFaucets = useRef(new Map<string, string>());
+  const [placementPrompt, setPlacementPrompt] = useState<{
+    pageId: string; elementId: string; tile: boolean; findings: BoardFinalFinding[];
+  } | null>(null);
   const [search, setSearch] = useState("");
   const [category, setCategory] = useState<ItemCategory | "All">("All");
   const [removingBackground, setRemovingBackground] = useState(false);
@@ -2840,6 +2849,7 @@ function ProjectDesignBoardsPage() {
     );
     if (nextLabel === null) return;
     updateElement(element.id, { label: nextLabel.trim() }, pageId);
+    reviewEditedSelection({ ...element, label: nextLabel.trim() }, pageId);
   };
 
   const quickEditElementLink = (element: BoardElement, pageId: string) => {
@@ -2851,6 +2861,7 @@ function ProjectDesignBoardsPage() {
     if (nextLink === null) return;
     const trimmedLink = nextLink.trim();
     updateElement(element.id, { link: trimmedLink, materialLinkCleared: trimmedLink === "" }, pageId);
+    reviewEditedSelection({ ...element, link: trimmedLink }, pageId);
   };
 
   const quickEditElementFinish = (element: BoardElement, pageId: string) => {
@@ -2896,6 +2907,7 @@ function ProjectDesignBoardsPage() {
       setElementsForPage(pageId, (current) => [...current, next]);
       applyLocalBoardUpdate((current) => ({ ...current, selectedPageId: pageId }));
       selectOnly(next.id);
+      return next;
     },
     [
       applyLocalBoardUpdate,
@@ -3774,6 +3786,52 @@ function ProjectDesignBoardsPage() {
     );
   };
 
+  const reviewPlacement = (element: BoardElement, pageId: string, product?: Product | null, drainOnly = false) => {
+    const page = pages.find((candidate) => candidate.id === pageId);
+    if (!page || element.materialExcludeFromMaterials) return;
+    if (showerFaucetLabel(imageMaterialLabel(element))) {
+      const url = productWebLink(element.link);
+      if (!url) { reviewedFaucets.current.delete(element.id); return; }
+      const signature = [pageId, element.materialRoomId || page.roomId, url, element.materialFinish || element.finish].join("|");
+      if (reviewedFaucets.current.get(element.id) === signature) return;
+      reviewedFaucets.current.set(element.id, signature);
+    }
+    const roomKey = (layer: BoardElement, owner: BoardPage) =>
+      resolveMaterialRoom(layer, owner)?.id ?? owner.id;
+    const selection = (layer: BoardElement, owner: BoardPage) => ({
+      roomId: roomKey(layer, owner), label: imageMaterialLabel(layer),
+      productName: layer.productName, productUrl: layer.link, notes: layer.notes,
+    });
+    const inventory = pages.filter((p) => !p.hidden && p.roomApprovalStatus !== "declined")
+      .flatMap((p) => p.elements.filter((layer) => layer.type === "image" &&
+        layer.visible !== false && !layer.materialExcludeFromMaterials).map((layer) => selection(layer, p)));
+    const materials = materialItems.filter((item) => !item.not_needed && (item.product_id || item.product_url))
+      .map((item) => ({ roomId: item.room_id, label: item.item_label, productName: item.product?.name }));
+    const findings = boardCompanionFindings(selection(element, page), [...inventory, ...materials])
+      .filter(finding => !drainOnly || finding.title === "Check shower drain assembly");
+    const tile = boardTileInstallationIssues(element, product).length > 0;
+    if (tile) promptedTiles.current.add(element.id);
+    if (tile || findings.length) setPlacementPrompt({ pageId, elementId: element.id, findings, tile });
+  };
+  const openTileDetails = (elementId: string, pageId: string) => {
+    promptedTiles.current.add(elementId);
+    setPlacementPrompt({ elementId, pageId, findings: [], tile: true });
+  };
+  const reviewEditedSelection = (element: BoardElement, pageId: string) => {
+    if (showerFaucetLabel(imageMaterialLabel(element))) reviewPlacement(element, pageId, undefined, true);
+    else {
+      reviewedFaucets.current.delete(element.id);
+      const product = element.productId ? productById.get(element.productId) : null;
+      if (!boardTileInstallationIssues(element, product).length) {
+        promptedTiles.current.delete(element.id);
+      } else if (!promptedTiles.current.has(element.id)) {
+        openTileDetails(element.id, pageId);
+      }
+    }
+  };
+  const promptedLayer = placementPrompt && pages.find((p) => p.id === placementPrompt.pageId)
+    ?.elements.find((layer) => layer.id === placementPrompt.elementId);
+
   const handleBoardDrop = async (
     event: ReactDragEvent<HTMLDivElement>,
     pageId = selectedPageId,
@@ -3788,13 +3846,13 @@ function ProjectDesignBoardsPage() {
 
     if (productJson) {
       const product = JSON.parse(productJson) as Product;
-      addElement(productToBoardElement(product, x - 130, y - 115), pageId);
+      reviewPlacement(addElement(productToBoardElement(product, x - 130, y - 115), pageId), pageId, product);
       return;
     }
 
     if (materialJson) {
       const item = JSON.parse(materialJson) as BoardMaterialTrayItem;
-      addElement(materialItemToBoardElement(item, x - 130, y - 115), pageId);
+      reviewPlacement(addElement(materialItemToBoardElement(item, x - 130, y - 115), pageId), pageId, item.product);
       return;
     }
 
@@ -4487,6 +4545,7 @@ function ProjectDesignBoardsPage() {
                             onQuickLink={() => {
                               if (canEditDesignBoards) quickEditElementLink(element, page.id);
                             }}
+                            onTileDetails={() => openTileDetails(element.id, page.id)}
                             onQuickLabel={() => {
                               if (canEditDesignBoards) quickEditElementLabel(element, page.id);
                             }}
@@ -4785,6 +4844,39 @@ function ProjectDesignBoardsPage() {
             </div>
           </div>
 
+          {canEditDesignBoards && placementPrompt && promptedLayer && (
+            <SelectionDetailsPrompt name={imageMaterialLabel(promptedLayer)} findings={placementPrompt.findings}
+              onFind={(term) => {
+                setSearch(term);
+                setCategory("All");
+                setToolsPinned(true);
+                setPlacementPrompt(null);
+                requestAnimationFrame(() => catalogSearchInput.current?.focus());
+              }}
+              onClose={() => setPlacementPrompt(null)}>
+              {placementPrompt.findings.some(f => f.title === "Check shower drain assembly") && productWebLink(promptedLayer.link) && (
+                <ShowerDrainSuggestions url={productWebLink(promptedLayer.link)}
+                  onAdd={(product) => {
+                    const page = pages.find(p => p.id === placementPrompt.pageId);
+                    if (!page) return;
+                    const right = promptedLayer.x + promptedLayer.width + 16;
+                    const drain = productToBoardElement(product, 0, 0);
+                    addElement({
+                      ...drain,
+                      x: clamp(right + drain.width <= BOARD_WIDTH ? right : promptedLayer.x - drain.width - 16, 0, BOARD_WIDTH - drain.width),
+                      y: clamp(promptedLayer.y, 0, BOARD_HEIGHT - drain.height),
+                      materialRoomId: resolveMaterialRoom(promptedLayer, page)?.id ?? page.roomId,
+                    }, page.id);
+                    setPlacementPrompt(null);
+                    toast.success("Shower drain added to this board.");
+                  }}
+                  selectedFinish={promptedLayer.productId && productWebLink(productById.get(promptedLayer.productId)?.product_url) !== productWebLink(promptedLayer.link)
+                    ? undefined : promptedLayer.materialFinish || promptedLayer.finish} />
+              )}
+              {placementPrompt.tile && <BoardTileInstallationInputs notes={promptedLayer.notes}
+                onChange={(notes) => updateElement(promptedLayer.id, { notes }, placementPrompt.pageId)} />}
+            </SelectionDetailsPrompt>
+          )}
           <Dialog open={materialsChangesOpen} onOpenChange={setMaterialsChangesOpen}>
             <DialogContent className="max-h-[85vh] max-w-2xl overflow-y-auto">
               <DialogHeader>
@@ -5406,6 +5498,7 @@ function ProjectDesignBoardsPage() {
                   rooms={sortedRooms}
                   products={products}
                   activePageRoomId={activePage.roomId}
+                  onReviewSelection={(patch) => reviewEditedSelection({ ...selected, ...patch }, selectedPageId)}
                   onUpdate={(patch) => updateElement(selected.id, patch)}
                   onSendToMaterials={sendSelectedToMaterials}
                   sendingToMaterials={sendingMaterialId === selected.id}
@@ -5425,6 +5518,7 @@ function ProjectDesignBoardsPage() {
                   <input
                     value={search}
                     onChange={(event) => setSearch(event.target.value)}
+                    ref={catalogSearchInput}
                     placeholder="Search products"
                     className="w-full border border-stone-200 py-2 pl-9 pr-3 text-sm"
                   />
@@ -5716,6 +5810,7 @@ function BoardObject({
   commentCount,
   onQuickComment,
   onQuickLink,
+  onTileDetails,
   onQuickLabel,
   onQuickFinish,
   onQuickDelete,
@@ -5738,6 +5833,7 @@ function BoardObject({
   commentCount: number;
   onQuickComment: () => void;
   onQuickLink: () => void;
+  onTileDetails: () => void;
   onQuickLabel: () => void;
   onQuickFinish: () => void;
   onQuickDelete: () => void;
@@ -5766,6 +5862,8 @@ function BoardObject({
   const remoteUser = remoteUsers[0];
   const materialIssues =
     element.type === "image" ? imageMaterialIssues(element, linkedProduct) : [];
+  const tileBadge = hasBoardTileInstallationIssue(materialIssues);
+  const badgeStyle = "absolute right-1 top-1 z-10 inline-flex items-center gap-1 rounded-full border border-amber-300 bg-amber-50 px-2 py-1 font-[var(--font-montserrat)] text-[10px] uppercase tracking-[0.12em] text-amber-900 shadow-sm";
   const elementLinkHref = externalHref(element.link);
   const displayLabel = roomDesignBoardDisplayLabel(element);
 
@@ -5994,15 +6092,23 @@ function BoardObject({
               Product
             </div>
           )}
-          {materialIssues.length > 0 && (
-            <div
-              className="pointer-events-none absolute right-1 top-1 z-10 inline-flex items-center gap-1 rounded-full border border-amber-300 bg-amber-50 px-2 py-1 font-[var(--font-montserrat)] text-[10px] uppercase tracking-[0.12em] text-amber-900 shadow-sm"
-              aria-label={`Needs ${joinMissingInfo(materialIssues)}`}
+          {tileBadge && editable ? (
+            <button
+              type="button"
+              className={cn(badgeStyle, "cursor-pointer hover:bg-amber-100 focus-visible:ring-2 focus-visible:ring-amber-700")}
+              aria-label={`Tile details needed for ${displayLabel || "this tile"}. Open installation details`}
+              onPointerDown={(event) => event.stopPropagation()}
+              onClick={(event) => {
+                event.stopPropagation();
+                onTileDetails();
+              }}
             >
+              <AlertTriangle className="h-3 w-3" /> Tile details needed
+            </button>
+          ) : materialIssues.length > 0 && (
+            <div className={cn(badgeStyle, "pointer-events-none")} aria-label={`Needs ${joinMissingInfo(materialIssues)}`}>
               <AlertTriangle className="h-3 w-3" />
-              {hasBoardTileInstallationIssue(materialIssues)
-                ? "Tile details needed"
-                : `Needs ${materialIssues.join(" + ")}`}
+              {tileBadge ? "Tile details needed" : `Needs ${materialIssues.join(" + ")}`}
             </div>
           )}
         </>
@@ -6686,6 +6792,7 @@ function SelectedPanel({
   rooms,
   products,
   activePageRoomId,
+  onReviewSelection,
   onUpdate,
   onSendToMaterials,
   sendingToMaterials,
@@ -6700,6 +6807,7 @@ function SelectedPanel({
   rooms: Room[];
   products: Product[];
   activePageRoomId: string | null;
+  onReviewSelection: (patch: Partial<BoardElement>) => void;
   onUpdate: (patch: Partial<BoardElement>) => void;
   onSendToMaterials: () => void;
   sendingToMaterials: boolean;
@@ -7040,6 +7148,8 @@ function SelectedPanel({
           <label className="block text-xs uppercase tracking-[0.18em] text-stone-500">
             Image Label
             <input
+              onKeyDown={(event) => { if (event.key === "Enter") event.currentTarget.blur(); }}
+              onBlur={(event) => onReviewSelection({ label: event.currentTarget.value })}
               value={selected.label ?? ""}
               onChange={(event) => onUpdate({ label: event.target.value })}
               placeholder="Primary bath mirror"
@@ -7049,6 +7159,8 @@ function SelectedPanel({
           <label className="block text-xs uppercase tracking-[0.18em] text-stone-500">
             Link
             <input
+              onKeyDown={(event) => { if (event.key === "Enter") event.currentTarget.blur(); }}
+              onBlur={(event) => onReviewSelection({ link: event.currentTarget.value })}
               value={selected.link ?? ""}
               onChange={(event) =>
                 onUpdate({
@@ -7059,6 +7171,9 @@ function SelectedPanel({
               placeholder="https://..."
               className="mt-1 w-full border border-stone-200 px-3 py-2 text-sm normal-case tracking-normal"
             />
+            {showerFaucetLabel(imageMaterialLabel(selected)) && !productWebLink(selected.link) && (
+              <span className="mt-1 block text-xs normal-case tracking-normal">Paste the faucet product link to check for a matching shower drain.</span>
+            )}
           </label>
           <label className="block text-xs uppercase tracking-[0.18em] text-stone-500">
             Notes
@@ -7101,7 +7216,11 @@ function SelectedPanel({
                   normalizeItemCategory(linkedProduct?.category) ||
                   "Other"
                 }
-                onChange={(event) => onUpdate({ materialCategory: event.target.value })}
+                onChange={(event) => {
+                  const patch = { materialCategory: event.target.value };
+                  onUpdate(patch);
+                  onReviewSelection(patch);
+                }}
                 className="mt-1 w-full border border-stone-200 bg-white px-3 py-2 text-sm normal-case tracking-normal"
               >
                 {ALL_CATEGORIES.map((category) => (
@@ -7132,6 +7251,7 @@ function SelectedPanel({
               <label className="block text-xs uppercase tracking-[0.18em] text-stone-500">
                 Finish
                 <input
+                  onBlur={(event) => onReviewSelection({ materialFinish: event.currentTarget.value })}
                   value={selected.materialFinish ?? selected.finish ?? ""}
                   onChange={(event) => onUpdate({ materialFinish: event.target.value })}
                   placeholder="Color / finish"

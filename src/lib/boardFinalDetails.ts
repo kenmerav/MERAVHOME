@@ -12,6 +12,7 @@ export type BoardFinalFinding = {
   title: string;
   detail: string;
   action: "confirm" | "finish";
+  searchTerm?: string;
 };
 const clean = (value?: string | null) => value?.trim() ?? "";
 const norm = (value?: string | null) =>
@@ -129,7 +130,8 @@ export function boardCompanionFindings(
   const room = inventory.filter((x) => x.roomId === item.roomId);
   const out: BoardFinalFinding[] = [];
   const has = (p: RegExp) => room.some((x) => p.test(materialName(x)));
-  const add = (title: string, detail: string) => out.push({ title, detail, action: "confirm" });
+  const add = (searchTerm: string, title: string, detail: string) =>
+    out.push({ searchTerm, title, detail, action: "confirm" });
   const coverage = (p: RegExp) =>
     [notes, name].some(
       (v) =>
@@ -140,16 +142,19 @@ export function boardCompanionFindings(
   if (showerTrim.test(name) && !showerValve.test(name)) {
     if (!has(showerValve) && !coverage(/\b(?:valve|rough[ -]?in)\b/i))
       add(
+        "valve",
         "Check shower rough-in valve",
         "No separate shower valve is listed for this room. Verify what the trim includes and confirm the compatible valve model.",
       );
     if (!has(showerDrain) && !coverage(showerDrain))
       add(
+        "drain",
         "Check shower drain assembly",
         "Verify drain type, body, outlet and finish with the installer before selecting the exact assembly.",
       );
     if (!has(hook))
       add(
+        "hook",
         "Check towel hooks",
         "Confirm whether the shower needs a towel or robe hook and where it goes.",
       );
@@ -163,6 +168,7 @@ export function boardCompanionFindings(
       )
     )
       add(
+        "toilet",
         "Check whether a toilet is needed",
         "No toilet selection is listed with this shower. Confirm whether this room includes a toilet before adding one.",
       );
@@ -174,6 +180,7 @@ export function boardCompanionFindings(
     !coverage(/\b(?:valve|rough[ -]?in)\b/i)
   )
     add(
+      "rough-in",
       "Check wall-mount rough-in",
       "Verify the matching faucet or filler valve and the mounting location against the fixture.",
     );
@@ -185,11 +192,12 @@ export function boardCompanionFindings(
   ) {
     if (!has(toiletSeat) && !coverage(/\bseat\b/i))
       add(
+        "toilet seat",
         "Check compatible toilet seat",
         "Confirm that a seat is included or select one that matches the exact toilet model.",
       );
     if (!has(tp))
-      add("Check toilet paper holder", "Confirm the holder, finish and mounting location.");
+      add("paper holder","Check toilet paper holder", "Confirm the holder, finish and mounting location.");
   }
   if (
     /\b(?:sink|lavatory|basin)\b/i.test(name) &&
@@ -198,6 +206,7 @@ export function boardCompanionFindings(
     !coverage(/\b(?:drain|waste)\b/i)
   )
     add(
+      "drain",
       "Check sink drain / waste",
       "Confirm the drain that matches the sink’s outlet and overflow configuration.",
     );
@@ -208,6 +217,7 @@ export function boardCompanionFindings(
     !coverage(/\b(?:drain|waste|overflow)\b/i)
   )
     add(
+      "overflow",
       "Check tub waste / overflow",
       "Confirm whether the tub includes the waste and overflow kit or needs a matching kit.",
     );
@@ -218,6 +228,7 @@ export function boardCompanionFindings(
     !has(bulb)
   )
     add(
+      "bulb",
       "Check bulbs or integrated LED",
       "Confirm if a separate bulb is needed, then verify base, count and dimmer compatibility.",
     );
