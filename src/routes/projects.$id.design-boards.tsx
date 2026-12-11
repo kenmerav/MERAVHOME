@@ -1,3 +1,4 @@
+import { BoardDetailReview } from "@/components/BoardDetailReview";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { jsPDF } from "jspdf";
@@ -803,6 +804,7 @@ function ProjectDesignBoardsPage() {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [missingInfoOpen, setMissingInfoOpen] = useState(false);
   const [materialsChangesOpen, setMaterialsChangesOpen] = useState(false);
+  const [reviewDetailsOpen, setReviewDetailsOpen] = useState(false);
   const [pageTransferOpen, setPageTransferOpen] = useState(false);
   const [pageTransferMode, setPageTransferMode] = useState<"duplicate" | "move">("duplicate");
   const [destinationProjectId, setDestinationProjectId] = useState("");
@@ -3994,6 +3996,28 @@ function ProjectDesignBoardsPage() {
 
   return (
     <AppShell>
+      {canEditDesignBoards && reviewDetailsOpen && (
+        <BoardDetailReview
+          key={activePage.id}
+          title={activePage.title}
+          onClose={() => setReviewDetailsOpen(false)}
+          onSelect={selectOnly}
+          items={imageElements.filter(element => !element.materialExcludeFromMaterials).map(element => {
+            const product = element.productId ? productById.get(element.productId) : null;
+            return {
+              id: element.id,
+              name: imageMaterialLabel(element) || "Unlabeled selection",
+              category: element.materialCategory || product?.category,
+              finish: element.materialFinish?.trim() || element.finish?.trim() || product?.finish || "",
+              size: element.materialDimensions?.trim() || product?.dimensions || "",
+              catalogFinish: product?.finish || "",
+              catalogSize: product?.dimensions || "",
+              issues: imageMaterialReadinessIssues(element, activePage),
+              url: boardElementProductUrlForMaterialSync(element, product),
+            };
+          })}
+        />
+      )}
       <div className="min-h-screen bg-[#f4f1ec] text-ink">
         <div className="border-b border-stone-200 bg-white/85 backdrop-blur">
           <div className="mx-auto flex max-w-[1680px] flex-wrap items-center justify-between gap-4 px-5 py-5">
@@ -4391,6 +4415,7 @@ function ProjectDesignBoardsPage() {
               >
                 <MessageSquare className="h-4 w-4" /> Comment
               </ToolbarButton>
+              <ToolbarButton onClick={() => setReviewDetailsOpen(true)}>Review details</ToolbarButton>
               <ToolbarButton
                 onClick={sendCurrentPageToMaterials}
                 disabled={!imageElements.length || bulkMaterialScope !== null}
