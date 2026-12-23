@@ -3,6 +3,7 @@ import { FileText, Plus } from "lucide-react";
 import { useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { db } from "@/lib/db";
+import { assertInvoiceProductsLinked, unlinkedInvoiceProducts } from "@/lib/procurementInvoiceLinks";
 import { saveAndPrintInvoice } from "@/lib/saveAndPrintInvoice";
 import { printProductEstimate } from "@/lib/printProductEstimate";
 import { getProcurementEstimate, saveProcurementEstimate, type ProcurementEstimateVersion } from "@/lib/procurementEstimates";
@@ -52,6 +53,7 @@ type ProcurementInvoiceItem = {
     } | null;
   } | null;
   material?: {
+    id?: string | null;
     design_accuracy_fact?: import("@/lib/designAccuracy").AccuracyOutput | null;
     client_product_name: string | null;
     category: string | null;
@@ -85,6 +87,8 @@ type ProductInvoiceQuantity = {
 
 type ProductInvoiceLine = ProductInvoicePricing & ProductInvoiceQuantity & {
   sourceId: string;
+  materialId?: string;
+  procurementSourceId?: string;
   productId: string | null;
   selected: boolean;
   approvalStatus: string;
@@ -214,8 +218,9 @@ export function ProductInvoiceCreator({
       ? !Number.isFinite(invoiceQuotedLineTotal(line.quotedLineTotal))
       : !isKnownPrice(line.unitPrice) || !priceMatchesQuantityUnit(line.priceUnit, line.quantityUnit)),
   );
+  const unlinkedProducts = unlinkedInvoiceProducts(draft.lines, items);
   const invalidServiceFees = totals.serviceFees.length !== draft.serviceFees.length;
-  const canCreate = !!projectId && (selectedCount > 0 || totals.serviceFees.length > 0) && totals.total > 0 && invalidQuantities.length === 0 && invalidCurrentPrices.length === 0 && !invalidServiceFees && (!draft.showDesignerDiscount || discount.incomplete === 0);
+  const canCreate = !!projectId && (selectedCount > 0 || totals.serviceFees.length > 0) && totals.total > 0 && invalidQuantities.length === 0 && unlinkedProducts.length === 0 && invalidCurrentPrices.length === 0 && !invalidServiceFees && (!draft.showDesignerDiscount || discount.incomplete === 0);
   const html = useMemo(
     () => buildProductInvoiceHtml(draft, totals, documentType, estimateNotes, showEstimateProductLinks),
     [draft, totals, documentType, estimateNotes, showEstimateProductLinks],
@@ -253,11 +258,15 @@ export function ProductInvoiceCreator({
   };
 
   const generateStripeLink = async () => {
-    if (isEstimate) return;
+    if (isEstimate || !projectId) return;
+    if (unlinkedProducts.length) return toast.error("Connect the missing products in Procurement first.");
     if (invalidServiceFees) return toast.error(invalidServiceFeeMessage);
     if (!canCreate) return toast.error(draft.showDesignerDiscount && discount.incomplete ? "Check prices, quantities and units before showing the discount." : "Add a product or a fee with a client price first.");
     setGeneratingLink(true);
     try {
+      if (draft.lines.some(line => line.selected)) {
+        assertInvoiceProductsLinked(draft.lines, (await db.listProcurement()).filter(item => item.room_product?.room?.project?.id === projectId));
+      }
       const { data: sessionData } = await supabase.auth.getSession();
       const token = sessionData.session?.access_token;
       if (!token) throw new Error("Sign in as Ken or Katie to create payment links.");
@@ -289,6 +298,7 @@ export function ProductInvoiceCreator({
     if (isEstimate || saveInProgress.current || generatingLink) return;
     if (!projectId)
       return toast.error("Choose a single project before creating a product invoice.");
+    if (unlinkedProducts.length) return toast.error("Connect the missing products in Procurement first.");
     if (invalidServiceFees) return toast.error(invalidServiceFeeMessage);
     if (!canCreate) return toast.error(draft.showDesignerDiscount && discount.incomplete ? "Check prices, quantities and units before showing the discount." : "Add a product or a fee with a client price before saving.");
     saveInProgress.current = true;
@@ -474,7 +484,12 @@ export function ProductInvoiceCreator({
               <Plus className="h-4 w-4" /> Add Fee
             </button>
             {sourceInvoiceName && <p className="border border-border bg-bone/30 p-3 text-sm">New draft based on {sourceInvoiceName}, with quantity, pricing, and shipping updates from Procurement.</p>}
-            {draft.lines.some((line) => line.sourceAvailable === false) && <p role="alert" className="border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">Some saved invoice items no longer have a matching product in Procurement. Review their saved details before creating the new invoice.</p>}
+            {unlinkedProducts.length > 0 && (
+              <div role="alert" className="border border-red-200 bg-red-50 p-3 text-sm text-red-800">
+                These selected products are missing or no longer match Procurement. Restore their exact product links or remove them from this draft before creating an invoice or payment link.
+                <ul className="mt-2 list-disc pl-5">{unlinkedProducts.map(line => <li key={line.key}>{line.name}{line.room ? ` — ${line.room}` : ""}</li>)}</ul>
+              </div>
+            )}
             {draft.lines.some((line) => line.quantity === "TBD") && (
               <p className="border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">Items with TBD quantities start unchecked. Confirm their quantity before including them.</p>
             )}
@@ -1035,7 +1050,9 @@ export function makeProductInvoiceDraft({
         shipping: quote ? quotedAmount(quote.shipping) : normalizeMoneyInput(product?.shipping) || "",
       };
       return {
-        sourceId: item.id,
+        sourceId: material?.id || item.id,
+        materialId: material?.id || undefined,
+        procurementSourceId: item.id,
         productId: product?.id ?? null,
         selected: accuracyTerms?.selected ?? (material?.quantity_tbd !== true),
         name: material?.client_product_name || product?.name || "Product",
@@ -1063,13 +1080,15 @@ export function copyProductInvoiceDraft(base: ProductInvoiceDraft, saved: unknow
   if (!saved || typeof saved !== "object") throw new Error("This invoice has no saved item details.");
   const source = saved as Record<string, unknown>;
   if (!Array.isArray(source.lines)) throw new Error("This invoice has no saved item details.");
-  const currentById = new Map(base.lines.map((line) => [line.sourceId, line]));
   const stringValue = (value: unknown, fallback = "") => typeof value === "string" ? value : typeof value === "number" && Number.isFinite(value) ? String(value) : fallback;
   const lines = source.lines.flatMap((value, index): ProductInvoiceLine[] => {
     if (!value || typeof value !== "object" || value.selected === false) return [];
     const row = value as Record<string, unknown>;
     const sourceId = stringValue(row.sourceId) || `saved-invoice-line-${index}`;
-    const matchingLine = currentById.get(sourceId);
+    const savedMaterialId = typeof row.materialId === "string" ? row.materialId : undefined;
+    const ids = new Set([sourceId, savedMaterialId].filter(Boolean));
+    const matches = base.lines.filter(line => [line.sourceId, line.materialId, line.procurementSourceId].some(id => id && ids.has(id)));
+    const matchingLine = matches.length === 1 ? matches[0] : undefined;
     const savedProductId = typeof row.productId === "string" ? row.productId : null;
     const current = matchingLine?.productId && (!savedProductId || savedProductId === matchingLine.productId)
       ? matchingLine
@@ -1103,7 +1122,9 @@ export function copyProductInvoiceDraft(base: ProductInvoiceDraft, saved: unknow
       ? current
       : undefined;
     return [{
-      sourceId,
+      sourceId: current?.sourceId ?? sourceId,
+      materialId: current?.materialId ?? savedMaterialId,
+      procurementSourceId: current?.procurementSourceId,
       productId: savedProductId ?? current?.productId ?? null,
       selected: currentQuantity?.selected ?? true,
       approvalStatus: stringValue(row.approvalStatus, current?.approvalStatus || "undecided"),

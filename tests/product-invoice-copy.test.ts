@@ -189,3 +189,11 @@ it.each(["Aged bronze", ""] as const)("retains and prints explicit subtitle over
   expect(html).not.toContain("Original finish");
   expect(html.includes('<div class="muted">Aged bronze</div>')).toBe(Boolean(subtitleOverride));
 });
+
+it("keeps a saved selection connected after the first tracking edit creates a legacy ID", () => {
+  const current = baseDraft();
+  current.lines[0] = { ...current.lines[0], sourceId: "stable-material", materialId: "stable-material", procurementSourceId: "new-legacy-id" };
+  const saved = { lines: [{ sourceId: "new-legacy-id", productId: "p", name: "Saved lamp", selected: true }] };
+  const copied = copyProductInvoiceDraft(current, saved);
+  expect(copied.lines[0]).toMatchObject({ sourceId: "stable-material", productId: "p", sourceAvailable: true });
+});

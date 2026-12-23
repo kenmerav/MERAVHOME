@@ -226,3 +226,12 @@ it("saves the edited subtitle in the invoice and uses it in the downloaded PDF",
   expect(JSON.parse(invoice.raw_text).draft.lines[0].subtitleOverride).toBe("White porcelain & satin");
   expect(printWindow.document.write.mock.calls[0][0]).toContain('<div class="muted">White porcelain &amp; satin</div>');
 });
+
+it("blocks saving and printing an invoice-only product without a real Procurement source", async () => {
+  const form = editor({ lines: [{ sourceId: "moore-revision-salvador", name: "Salvador", quantity: "1", unitPrice: "1599", quantityUnit: "count", priceUnit: "unit", selected: true }] });
+  await form.save();
+  await form.download();
+  expect(mocks.create).not.toHaveBeenCalled();
+  expect(openWindow).not.toHaveBeenCalled();
+  expect(mocks.error).toHaveBeenCalledWith(expect.stringContaining("Procurement"));
+});

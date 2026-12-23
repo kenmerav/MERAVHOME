@@ -3,6 +3,7 @@ import { requireSavedSpecMaterial } from "./specMaterialWrite";
 import { canViewFinancials, canViewProjectSurface, isSharedProjectRole, isStudioTeamRole } from "@/lib/permissions";
 import { stripePaidReceipt } from "@/lib/stripePaidReceipts";
 import type { ProductInvoiceInternalCosts } from "@/lib/productInvoiceProfit";
+import { assertInvoiceProductsLinked } from "@/lib/procurementInvoiceLinks";
 import { materialVisibleInProcurement } from "@/lib/materialSelection";
 import { cleanProductDetail } from "./productDetails";
 import { projectMaterialAccuracy } from "./designAccuracyProjection";
@@ -1448,6 +1449,18 @@ export const db = {
       Omit<FinancialInvoicePayment, "id" | "invoice_id" | "created_at" | "updated_at">
     >,
   ) => {
+    // Recheck the fresh Procurement list at persistence, not just the editor's
+    // cached rows. Design/service invoices and fee-only product invoices are unaffected.
+    let productDraft: { type?: string; draft?: { lines?: Parameters<typeof assertInvoiceProductsLinked>[0] } } | undefined;
+    try { productDraft = JSON.parse(invoice.raw_text || "null") ?? undefined; } catch { /* non-product invoice text */ }
+    if (productDraft?.type === "product_invoice") {
+      if (!invoice.project_id || !Array.isArray(productDraft.draft?.lines)) throw new Error("Product invoice is missing project or product details.");
+      const lines = productDraft.draft.lines;
+      if (lines.some(line => line && line.selected !== false)) {
+        const items = await db.listProcurement();
+        assertInvoiceProductsLinked(lines, items.filter(item => item.room_product?.room?.project?.id === invoice.project_id));
+      }
+    }
     const insertInvoice = async (payload: typeof invoice) =>
       supabase
         .from("financial_invoices")

@@ -23,6 +23,7 @@ import {
 import { normalizeSupabaseImageUrl } from "@/lib/local-assets";
 import { ProjectInvoiceFees, useProjectInvoiceFees } from "@/components/ProjectInvoiceFees";
 import { listProcurementEstimates, procurementEstimatesKey } from "@/lib/procurementEstimates";
+import { reconcileInvoiceProducts, unlinkedInvoiceProducts } from "@/lib/procurementInvoiceLinks";
 import { ProductInvoiceCreator } from "@/components/ProductInvoiceCreator";
 import { ProcurementSamples } from "@/components/ProcurementSamples";
 import { ProductInvoiceCosts } from "@/components/ProductInvoiceCosts";
@@ -77,8 +78,8 @@ type ProductInvoiceSummary = {
     adjustment: number;
   };
   sortDate: string;
-  sourceIds: Set<string>;
   sourceLineCount: number;
+  selectedLines: Parameters<typeof unlinkedInvoiceProducts>[0];
   costLines: ProductInvoiceCostLine[];
   sourceDraft: unknown;
 };
@@ -139,7 +140,7 @@ function ProcurementPage() {
     },
   });
   const allowed = canViewProcurement(profile);
-  const { data: procurementItems = [], error: procurementError, refetch: retryProcurement } = useQuery({
+  const { data: procurementItems = [], isLoading: procurementLoading, error: procurementError, refetch: retryProcurement } = useQuery({
     queryKey: ["procurement"],
     queryFn: async () => (await db.listProcurement()) ?? [],
     enabled: allowed,
@@ -239,7 +240,12 @@ function ProcurementPage() {
     [invoiceFilter, selectedProjectInvoices],
   );
 
-  const selectedInvoiceItemIds = selectedProductInvoice?.sourceIds ?? null;
+  const invoiceReconciliation = useMemo(() => selectedProductInvoice
+    ? reconcileInvoiceProducts(selectedProductInvoice.selectedLines, procurementItems.filter(item =>
+        item.room_product?.room?.project?.id === selectedProductInvoice.projectId))
+    : null, [selectedProductInvoice, procurementItems]);
+  const selectedInvoiceItemIds = invoiceReconciliation?.matchedIds ?? null;
+  const invoiceLinkIssues = invoiceReconciliation?.issues ?? [];
 
   const viewSelectedInvoice = async () => {
     if (!selectedProductInvoice?.documentUrl)
@@ -631,6 +637,13 @@ function ProcurementPage() {
         {showSamples ? <ProcurementSamples projectId={search.project} projects={projectOptions}/> : <>
         {selectedProductInvoice && (
           <div className="mb-6">
+            {invoiceLinkIssues.length > 0 && !procurementLoading && !procurementError && (
+              <div role="alert" className="mb-4 border border-red-200 bg-red-50 p-4 text-sm text-red-800">
+                <strong>Invoice / Procurement mismatch</strong>
+                <p>{invoiceLinkIssues.length} invoiced product(s) cannot be reliably tracked in Procurement. Restore the exact product records before ordering or relying on the item counts below. The saved invoice is unchanged.</p>
+                <ul className="mt-2 list-disc pl-5">{invoiceLinkIssues.map(line => <li key={line.key}>{line.name}{line.room ? ` — ${line.room}` : ""}</li>)}</ul>
+              </div>
+            )}
             <SavedProductInvoiceTotals invoice={selectedProductInvoice} />
             <ProductInvoiceCosts
               key={selectedProductInvoice.id}
@@ -816,7 +829,7 @@ function ProcurementPage() {
                       projectId={selectedProject.id}
                       projectName={selectedProject.name}
                       clientName={selectedProject.client_name ?? ""}
-                      items={[]}
+                      items={projectItems}
                       defaultTaxRate={taxRate}
                       initialEstimateId={estimate.id}
                       buttonLabel={`Open ${estimate.name} · ${new Date(estimate.updated_at).toLocaleDateString()}`}
@@ -1967,7 +1980,7 @@ function productInvoiceFromFinancialInvoice(
       type?: string;
       draft?: {
         invoiceName?: string;
-        lines?: Array<({ sourceId?: string; selected?: boolean } & ProductInvoiceCostLine) | null>;
+        lines?: Array<({ sourceId?: string; materialId?: string; productId?: string | null; selected?: boolean; name?: string; room?: string } & ProductInvoiceCostLine) | null>;
       };
       totals?: {
         subtotal?: unknown;
@@ -1978,7 +1991,6 @@ function productInvoiceFromFinancialInvoice(
     };
     if (parsed.type !== "product_invoice") return null;
     const selectedLines = (parsed.draft?.lines ?? []).filter((line) => line && line.selected !== false);
-    const sourceIds = new Set(selectedLines.flatMap((line) => line?.sourceId ? [line.sourceId] : []));
     const ledger = financialInvoiceLedger(invoice);
     const originalTotal = invoice.total_amount ?? ledger.originalTotal;
     const adjustment = ledger.chargeTotal - ledger.creditTotal;
@@ -2015,8 +2027,8 @@ function productInvoiceFromFinancialInvoice(
         adjustment,
       },
       sortDate: invoice.invoice_date || invoice.created_at || "",
-      sourceIds,
       sourceLineCount: selectedLines.length,
+      selectedLines,
       costLines: selectedLines.map((line) => ({ unitCost: line?.unitCost, quantity: line?.quantity, quotedAmounts: line?.quotedAmounts === true })),
       sourceDraft: parsed.draft,
     };

@@ -2,11 +2,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { materialVisibleInProcurement } from "@/lib/materialSelection";
 import { staleSpecBookMaterialIds } from "@/lib/specBookSources";
 
-const state = vi.hoisted(() => ({ materials: [] as any[], legacy: [] as any[] }));
+const state = vi.hoisted(() => ({ materials: [] as any[], legacy: [] as any[], invoiceWrites: [] as any[] }));
 vi.mock("@/integrations/supabase/client", () => ({
   supabase: {
     auth: { getSession: async () => ({ data: { session: { access_token: "test-token" } } }) },
     from: (table: string) => {
+      if (table === "financial_invoices") {
+        return { insert: (data: any) => {
+          state.invoiceWrites.push(data);
+          return { select: () => ({ single: async () => ({ data: { id: "saved" }, error: null }) }) };
+        } };
+      }
       let nonNullField: string | null = null;
       const query: any = {
         select: () => query,
@@ -50,6 +56,7 @@ function material(id: string, patch: any = {}) {
 beforeEach(() => {
   state.materials = [];
   state.legacy = [];
+  state.invoiceWrites = [];
 });
 afterEach(() => vi.unstubAllGlobals());
 
@@ -201,5 +208,25 @@ describe("Materials flowing into Procurement", () => {
     ] }] };
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, json: async () => ({ staleMaterialIds: staleSpecBookMaterialIds("project", state.materials, board) }) }));
     expect((await db.listProcurement()).map((item) => item.material?.id)).toEqual(["current-vanity", "current-chair"]);
+  });
+});
+
+
+describe("invoice persistence uses current Procurement", () => {
+  const invoice = (lines: any[], type = "product_invoice") => ({
+    project_id: "project", raw_text: JSON.stringify({ type, draft: { lines } }),
+  } as Parameters<typeof db.createFinancialInvoice>[0]);
+  it("rejects a missing or reselected product before writing the invoice", async () => {
+    state.materials = [material("linked", { product_id: "new", product: { id: "new" } })];
+    await expect(db.createFinancialInvoice(invoice([{ sourceId: "linked", productId: "old", name: "Salvador" }]), [])).rejects.toThrow("Salvador");
+    await expect(db.createFinancialInvoice(invoice([{ sourceId: "synthetic", productId: null, name: "Mayla" }]), [])).rejects.toThrow("Mayla");
+    expect(state.invoiceWrites).toEqual([]);
+  });
+  it("allows the correctly linked product, fee-only and service invoices", async () => {
+    state.materials = [material("linked", { product_id: "product", product: { id: "product" } })];
+    await db.createFinancialInvoice(invoice([{ sourceId: "linked", productId: "product" }]), []);
+    await db.createFinancialInvoice(invoice([]), []);
+    await db.createFinancialInvoice(invoice([], "service_invoice"), []);
+    expect(state.invoiceWrites).toHaveLength(3);
   });
 });
