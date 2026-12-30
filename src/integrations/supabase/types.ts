@@ -430,6 +430,12 @@ export type Database = {
           },
         ]
       }
+      project_profitability: {
+        Row: { project_id: string; invoice_reviews: Json; direct_costs: Json; costs_reviewed_through: string | null; revision: number; updated_at: string }
+        Insert: { project_id: string; invoice_reviews?: Json; direct_costs?: Json; costs_reviewed_through?: string | null; revision?: number; updated_at?: string }
+        Update: { invoice_reviews?: Json; direct_costs?: Json; costs_reviewed_through?: string | null; revision?: number; updated_at?: string }
+        Relationships: [{ foreignKeyName: "project_profitability_project_id_fkey"; columns: ["project_id"]; isOneToOne: true; referencedRelation: "projects"; referencedColumns: ["id"] }]
+      }
       product_invoice_internal_costs: {
         Row: {
           invoice_id: string

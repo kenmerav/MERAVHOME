@@ -6,8 +6,9 @@ import { AppShell } from "@/components/AppShell";
 import { db, PROJECT_LABELS, type ProjectLabel } from "@/lib/db";
 import { supabase } from "@/integrations/supabase/client";
 import { canViewFinancials } from "@/lib/permissions";
-import { formatMoney, procurementTotals } from "@/lib/money";
-import { financialInvoiceLedger } from "@/lib/financialInvoiceLedger";
+import { formatMoney } from "@/lib/money";
+import { calculateProjectProfitability } from "@/lib/projectProfitability";
+import { listProfitability, listProfitabilityInvoices } from "@/lib/projectProfitabilityDb";
 import { UnassignedPaidReceipts } from "@/components/UnassignedPaidReceipts";
 
 export const Route = createFileRoute("/financials")({
@@ -30,12 +31,8 @@ const DATE_RANGE_OPTIONS: Array<{ value: DateRangePreset; label: string }> = [
 ];
 
 function FinancialsOverviewPage() {
-  const [dateRange, setDateRange] = useState<DateRangePreset>("ytd");
+  const [dateRange, setDateRange] = useState<DateRangePreset>("all");
   const [selectedLabels, setSelectedLabels] = useState<ProjectLabel[]>([]);
-  const [taxRate] = useState(() => {
-    if (typeof window === "undefined") return "0";
-    return window.localStorage.getItem("merav.procurement.taxRate") ?? "0";
-  });
   const { data: profile, isLoading: loadingProfile } = useQuery({
     queryKey: ["currentProfile"],
     queryFn: async () => {
@@ -51,66 +48,45 @@ function FinancialsOverviewPage() {
     queryFn: async () => (await db.listProjects()) ?? [],
     enabled: allowed,
   });
-  const { data: invoices = [] } = useQuery({
-    queryKey: ["financialInvoices", "all"],
-    queryFn: async () => (await db.listAllFinancialInvoices()) ?? [],
+  const { data: invoices = [], isPending: invoicesPending, isError: invoicesError } = useQuery({
+    queryKey: ["financialInvoices", "all", "profitability"],
+    queryFn: () => listProfitabilityInvoices(),
     enabled: allowed,
   });
-  const { data: procurementItems = [], isPending: procurementPending, error: procurementError } = useQuery({
-    queryKey: ["procurement"],
-    queryFn: async () => (await db.listProcurement()) ?? [],
+  const { data: reviews = [], isPending: reviewsPending, isError: reviewsError } = useQuery({
+    queryKey: ["projectProfitability", "all"],
+    queryFn: listProfitability,
     enabled: allowed,
   });
-
   const selectedRange = useMemo(() => getDateRange(dateRange), [dateRange]);
-
+  const unavailable = invoicesPending || invoicesError || reviewsPending || reviewsError;
   const rows = useMemo(() => {
     const filteredProjects = selectedLabels.length
-      ? projects.filter((project) => project.project_label && selectedLabels.includes(project.project_label))
+      ? projects.filter(project => project.project_label && selectedLabels.includes(project.project_label))
       : projects;
-
-    return filteredProjects.map((project) => {
-      const projectInvoices = invoices.filter((invoice) => invoice.project_id === project.id);
-      const rangedInvoices = projectInvoices.filter((invoice) =>
-        isInDateRange(invoice.invoice_date || invoice.created_at, selectedRange),
-      );
-      const ledgers = rangedInvoices.map(financialInvoiceLedger);
-      const paid = ledgers.reduce((sum, ledger) => sum + ledger.grossPaid, 0);
-      const due = ledgers.reduce((sum, ledger) => sum + ledger.balanceDue, 0);
-      const revenue = ledgers.reduce((sum, ledger) => sum + ledger.adjustedTotal, 0);
-      const procurement = procurementTotals(
-        procurementItems.filter((item) => item.room_product?.room?.project?.id === project.id && isInDateRange(item.updated_at, selectedRange)),
-        taxRate,
-      );
-      return {
-        project,
-        revenue,
-        paid,
-        due,
-        procurementProfit: procurementPending || procurementError ? Number.NaN : procurement.profit,
-        totalProfit: procurementPending || procurementError ? Number.NaN : revenue + procurement.profit,
-        invoiceCount: rangedInvoices.length,
-      };
-    }).sort((a, b) => b.totalProfit - a.totalProfit);
-  }, [invoices, procurementItems, procurementPending, procurementError, projects, selectedLabels, selectedRange, taxRate]);
-
-  const totals = useMemo(() => rows.reduce((sum, row) => ({
-    revenue: sum.revenue + row.revenue,
-    paid: sum.paid + row.paid,
-    due: sum.due + row.due,
-    procurementProfit: sum.procurementProfit + row.procurementProfit,
-    totalProfit: sum.totalProfit + row.totalProfit,
-  }), { revenue: 0, paid: 0, due: 0, procurementProfit: 0, totalProfit: 0 }), [rows]);
-
+    return filteredProjects.map(project => {
+      const state = reviews.find(r=>r.project_id===project.id)??null;
+      const result=calculateProjectProfitability(invoices.filter(i=>i.project_id===project.id),state,
+        date=>isInDateRange(date+"T12:00:00",selectedRange));
+      return {project, ...result};
+    }).sort((a,b) => (b.grossProfit??-Infinity)-(a.grossProfit??-Infinity)||a.project.name.localeCompare(b.project.name));
+  }, [projects, selectedLabels, reviews, invoices, selectedRange]);
+  const totals = useMemo(() => rows.reduce((sum,row)=>({
+    revenue:sum.revenue+row.revenue,paid:sum.paid+row.paid,due:sum.due+row.due,
+    directCosts:sum.directCosts+row.directCosts,
+    grossProfit:sum.grossProfit+(row.grossProfit??0),
+    complete:sum.complete+(row.complete?1:0),
+    incomplete:sum.incomplete+(!row.complete&&(row.invoiceCount>0||row.directCosts!==0)?1:0),
+  }),{revenue:0,paid:0,due:0,directCosts:0,grossProfit:0,complete:0,incomplete:0}),[rows]);
   const labelBreakdown = useMemo(() => {
-    const activeLabels = selectedLabels.length ? selectedLabels : PROJECT_LABELS;
-    return activeLabels.map((label) => {
-      const labelRows = rows.filter((row) => row.project.project_label === label);
-      const totalProfit = labelRows.reduce((sum, row) => sum + row.totalProfit, 0);
-      const revenue = labelRows.reduce((sum, row) => sum + row.revenue, 0);
-      return { label, projectCount: labelRows.length, revenue, totalProfit };
+    const activeLabels=selectedLabels.length?selectedLabels:PROJECT_LABELS;
+    return activeLabels.map(label=>{
+      const labelRows=rows.filter(row=>row.project.project_label===label);
+      return {label,projectCount:labelRows.length,revenue:labelRows.reduce((sum,row)=>sum+row.revenue,0),
+        reconciled:labelRows.filter(row=>row.complete).length,
+        totalProfit:labelRows.reduce((sum,row)=>sum+(row.grossProfit??0),0)};
     });
-  }, [rows, selectedLabels]);
+  },[rows,selectedLabels]);
 
   const toggleLabel = (label: ProjectLabel) => {
     setSelectedLabels((current) =>
@@ -143,14 +119,14 @@ function FinancialsOverviewPage() {
           <div className="eyebrow mb-3">Studio</div>
           <h1 className="editorial-hero text-5xl lg:text-7xl">Financials</h1>
           <p className="mt-4 text-muted-foreground max-w-2xl">
-            Revenue and profit across every project, combining invoice payment schedules with procurement profit.
+            Project-level reconciled invoice revenue and actual direct costs. Drafts and superseded invoices are excluded only after review; missing expenses never count as zero.
           </p>
-          {procurementError && <p role="alert" className="mt-3 text-amber-800">Could not verify current Spec Book selections. Procurement profit is unavailable; refresh to try again.</p>}
+          {unavailable && <p role="status" className="mt-3 text-amber-800">{invoicesError || reviewsError ? "Financial reconciliation could not be loaded. No profit figures are available." : "Loading reconciliation data…"}</p>}
         </div>
 
         <div className="mb-8 grid gap-4 lg:grid-cols-[260px_1fr]">
           <div>
-            <label className="eyebrow mb-2 block" htmlFor="financial-date-range">Date Range</label>
+            <label className="eyebrow mb-2 block" htmlFor="financial-date-range">Invoice / cost dates</label>
             <select
               id="financial-date-range"
               value={dateRange}
@@ -202,25 +178,27 @@ function FinancialsOverviewPage() {
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4 mb-12">
-          <MoneyStat label="Revenue" value={totals.revenue} />
-          <MoneyStat label="Paid" value={totals.paid} />
-          <MoneyStat label="Due" value={totals.due} />
-          <MoneyStat label="Procurement Profit" value={totals.procurementProfit} />
-          <MoneyStat label="Total Profit" value={totals.totalProfit} />
+          <MoneyStat label="Verified revenue" value={unavailable?NaN:totals.revenue} />
+          <MoneyStat label="Collected incl. tax" value={unavailable?NaN:totals.paid} />
+          <MoneyStat label="Unpaid balance" value={unavailable?NaN:totals.due} />
+          <MoneyStat label="Recorded direct costs" value={unavailable?NaN:totals.directCosts} />
+          <MoneyStat label="Reconciled gross profit" value={unavailable||totals.complete===0?NaN:totals.grossProfit} />
         </div>
 
+        <p className="mb-4 text-sm text-muted-foreground">Gross profit before company overhead: {totals.complete} reconciled project(s), {totals.incomplete} with outstanding reviews. Paid and unpaid balances reflect included invoice records, not payment dates.</p>
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-12">
           {labelBreakdown.map((item) => (
             <div key={item.label} className="border border-border p-5 bg-bone/25">
               <div className="eyebrow mb-2">{item.label}</div>
-              <div className="font-display text-3xl">{formatMoney(item.totalProfit)}</div>
+              <div className="font-display text-3xl">{unavailable||!item.reconciled?"Incomplete":formatMoney(item.totalProfit)}</div>
               <div className="mt-2 text-xs text-muted-foreground">
-                {item.projectCount} project{item.projectCount === 1 ? "" : "s"} · {formatMoney(item.revenue)} revenue
+                {item.reconciled}/{item.projectCount} reconciled · {unavailable?"TBD":formatMoney(item.revenue)} revenue
               </div>
             </div>
           ))}
         </div>
 
+        {!unavailable && invoices.some(invoice=>!invoice.project_id) && <p className="mb-5 border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">{invoices.filter(invoice=>!invoice.project_id).length} invoice or receipt records are not assigned to projects and are excluded from these results. Assign and reconcile them against the correct project before relying on aggregate profit.</p>}
         <UnassignedPaidReceipts invoices={invoices} projects={projects} />
 
         <div className="mobile-card-scroll border border-border">
@@ -229,12 +207,12 @@ function FinancialsOverviewPage() {
               <tr className="text-left text-[10px] tracking-[0.15em] uppercase text-muted-foreground border-b border-border bg-bone/30">
                 <th className="px-4 py-3 min-w-[260px]">Project</th>
                 <th className="px-4 py-3 min-w-[170px]">Label</th>
-                <th className="px-4 py-3 text-right">Revenue</th>
+                <th className="px-4 py-3 text-right">Verified revenue</th>
                 <th className="px-4 py-3 text-right">Paid</th>
                 <th className="px-4 py-3 text-right">Due</th>
-                <th className="px-4 py-3 text-right">Procurement Profit</th>
-                <th className="px-4 py-3 text-right">Total Profit</th>
-                <th className="px-4 py-3 text-center">Invoices</th>
+                <th className="px-4 py-3 text-right">Direct costs</th>
+                <th className="px-4 py-3 text-right">Gross profit / margin</th>
+                <th className="px-4 py-3 text-center">Review</th>
                 <th className="px-4 py-3"></th>
               </tr>
             </thead>
@@ -255,12 +233,12 @@ function FinancialsOverviewPage() {
                     </div>
                   </td>
                   <td className="px-4 py-4 text-sm text-muted-foreground">{row.project.project_label || "Unlabeled"}</td>
-                  <td className="px-4 py-4 text-right">{formatMoney(row.revenue)}</td>
-                  <td className="px-4 py-4 text-right">{formatMoney(row.paid)}</td>
-                  <td className="px-4 py-4 text-right">{formatMoney(row.due)}</td>
-                  <td className="px-4 py-4 text-right">{formatMoney(row.procurementProfit)}</td>
-                  <td className="px-4 py-4 text-right font-medium text-ink">{formatMoney(row.totalProfit)}</td>
-                  <td className="px-4 py-4 text-center font-display text-lg">{row.invoiceCount}</td>
+                  <td className="px-4 py-4 text-right">{unavailable?"TBD":formatMoney(row.revenue)}</td>
+                  <td className="px-4 py-4 text-right">{unavailable?"TBD":formatMoney(row.paid)}</td>
+                  <td className="px-4 py-4 text-right">{unavailable?"TBD":formatMoney(row.due)}</td>
+                  <td className="px-4 py-4 text-right">{unavailable?"TBD":formatMoney(row.directCosts)}</td>
+                  <td className="px-4 py-4 text-right font-medium text-ink">{unavailable||row.grossProfit===null?"Incomplete":formatMoney(row.grossProfit)}{!unavailable&&row.margin!==null&&<div className="text-xs text-muted-foreground">{row.margin.toFixed(1)}%</div>}</td>
+                  <td className="px-4 py-4 text-center font-display text-lg">{unavailable?"TBD":`${row.included+row.excluded}/${row.invoiceCount}`}<div className="text-xs text-muted-foreground">{row.complete?`Costs through ${row.checkedThrough}`:"Needs review"}</div></td>
                   <td className="px-4 py-4 text-right">
                     <Link to="/projects/$id/financials" params={{ id: row.project.id }} className="inline-flex items-center gap-2 text-xs hover:underline">
                       Open <ArrowRight className="w-3 h-3" />

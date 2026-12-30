@@ -15,6 +15,7 @@ import { Label } from "@/components/ui/label";
 import { supabase } from "@/integrations/supabase/client";
 import { canViewFinancials } from "@/lib/permissions";
 import { formatMoney, procurementTotals } from "@/lib/money";
+import { ProjectProfitabilityPanel } from "@/components/ProjectProfitabilityPanel";
 import { invoiceDraftPricingChanged, type ServiceInvoicePaymentSummary } from "@/lib/serviceInvoicePayments";
 import { buildServiceInvoiceTemplate, waitForInvoiceAssets } from "@/lib/serviceInvoiceTemplate";
 import { openInvoiceDocument, downloadInvoiceDocument } from "@/lib/invoiceDocuments";
@@ -234,7 +235,7 @@ function FinancialsPage() {
     [id, procurementItems, taxRate],
   );
   const procurementProfit = procurementPending || procurementError ? Number.NaN : projectProcurement.profit;
-  const totalProjectProfit = totals.total + procurementProfit;
+
 
   const onFile = async (file?: File | null) => {
     if (!file) return;
@@ -734,14 +735,16 @@ function FinancialsPage() {
 
         {procurementError && <p role="alert" className="mb-4 text-amber-800">Could not verify current Spec Book selections. Procurement profit is unavailable; refresh to try again.</p>}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-7 gap-4 mb-10">
-          <Stat label="Invoice Revenue" value={formatMoney(totals.total)} />
-          <Stat label="Paid" value={formatMoney(totals.paid)} />
-          <Stat label="Due" value={formatMoney(totals.due)} />
+          <Stat label="Raw invoice records" value={formatMoney(totals.total)} />
+          <Stat label="Raw recorded paid" value={formatMoney(totals.paid)} />
+          <Stat label="Raw recorded balance" value={formatMoney(totals.due)} />
           <Stat label="Client Credit Owed" value={formatMoney(totals.credit)} />
-          <Stat label="Procurement Profit" value={formatMoney(procurementProfit)} />
-          <Stat label="Total Project Profit" value={formatMoney(totalProjectProfit)} />
+          <Stat label="Projected selection margin" value={formatMoney(procurementProfit)} />
           <Stat label="Payment Lines" value={String(totals.count)} />
         </div>
+
+        <p className="mb-4 text-xs text-muted-foreground">Raw invoice totals may include superseded, draft or duplicated records. Use the reconciled results below for project profitability.</p>
+        <ProjectProfitabilityPanel projectId={id} />
 
         <QuickBooksPanel
           status={quickBooksStatus}
