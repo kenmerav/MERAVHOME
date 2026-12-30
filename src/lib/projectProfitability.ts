@@ -90,6 +90,46 @@ export function directCostNet(cost: DirectCost) {
   if (!isAmount(cost.amount)) return 0;
   return cost.category === "Vendor credit" ? -cost.amount : cost.amount;
 }
+export type InvoiceEvidenceStatus = "included" | "excluded" | "needs-review" | "duplicate-payment";
+
+export function profitabilityInvoiceEvidence(
+  invoices: FinancialInvoice[],
+  state: ProfitabilityInput | null,
+  inRange: (date: string) => boolean = () => true,
+) {
+  const seenPaymentIntents = new Set<string>();
+  return invoices
+    .filter((invoice) => inRange(invoiceDate(invoice)))
+    .map((invoice) => {
+      const savedReview = state?.invoice_reviews[invoice.id];
+      const review = currentInvoiceReview(invoice, savedReview);
+      const ledger = financialInvoiceLedger(invoice);
+      let status: InvoiceEvidenceStatus = "needs-review";
+      if (review?.disposition === "exclude") status = "excluded";
+      if (review?.disposition === "include") {
+        const ids = new Set(
+          (invoice.payments ?? [])
+            .filter((p) => p.status === "paid")
+            .map((p) => p.stripe_payment_intent_id)
+            .filter((id): id is string => !!id),
+        );
+        try {
+          const raw = JSON.parse(invoice.raw_text ?? "");
+          if (
+            raw?.type === "stripe_paid_receipt" &&
+            typeof raw.stripe_payment_intent_id === "string"
+          )
+            ids.add(raw.stripe_payment_intent_id);
+        } catch {}
+        if ([...ids].some((id) => seenPaymentIntents.has(id))) status = "duplicate-payment";
+        else {
+          status = "included";
+          ids.forEach((id) => seenPaymentIntents.add(id));
+        }
+      }
+      return { invoice, ledger, review, savedReview, status };
+    });
+}
 export function calculateProjectProfitability(
   invoices: FinancialInvoice[],
   state: ProfitabilityInput | null,
@@ -119,40 +159,24 @@ export function calculateProjectProfitability(
     ]),
   );
   const directCosts = round(costs.reduce((sum, c) => sum + directCostNet(c), 0));
-  const seenPaymentIntents = new Set<string>();
   let overlap = 0;
-  for (const invoice of relevantInvoices) {
-    const review = currentInvoiceReview(invoice, state?.invoice_reviews[invoice.id]);
-    if (!review) {
+  for (const row of profitabilityInvoiceEvidence(invoices, state, inRange)) {
+    if (row.status === "needs-review") {
       unreviewed++;
       continue;
     }
-    if (review.disposition === "exclude") {
+    if (row.status === "excluded") {
       excluded++;
       continue;
     }
-    // Guard against explicit duplicate Stripe receipts when identifiers are available.
-    const ids = new Set(
-      (invoice.payments ?? [])
-        .filter((p) => p.status === "paid")
-        .map((p) => p.stripe_payment_intent_id)
-        .filter((id): id is string => !!id),
-    );
-    try {
-      const raw = JSON.parse(invoice.raw_text ?? "");
-      if (raw?.type === "stripe_paid_receipt" && typeof raw.stripe_payment_intent_id === "string")
-        ids.add(raw.stripe_payment_intent_id);
-    } catch {}
-    if ([...ids].some((id) => seenPaymentIntents.has(id))) {
+    if (row.status === "duplicate-payment") {
       overlap++;
       continue;
     }
-    ids.forEach((id) => seenPaymentIntents.add(id));
-    const ledger = financialInvoiceLedger(invoice);
     included++;
-    revenue += review.revenue!;
-    paid += ledger.netPaid;
-    due += ledger.balanceDue;
+    revenue += row.review!.revenue!;
+    paid += row.ledger.netPaid;
+    due += row.ledger.balanceDue;
   }
   const latestDate = [
     ...relevantInvoices

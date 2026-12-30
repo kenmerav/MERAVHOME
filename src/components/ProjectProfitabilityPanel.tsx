@@ -3,12 +3,14 @@ import { useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { formatMoney } from "@/lib/money";
+import { EvidenceSource } from "@/components/ProfitabilityEvidence";
+import { stripePaidReceipt } from "@/lib/stripePaidReceipts";
 import { financialInvoiceLedger } from "@/lib/financialInvoiceLedger";
 import type { FinancialInvoice } from "@/lib/db";
 import {
   blankProfitability,
   calculateProjectProfitability,
-  currentInvoiceReview,
+  profitabilityInvoiceEvidence,
   DIRECT_COST_CATEGORIES,
   directCostNet,
   invoiceDate,
@@ -189,12 +191,22 @@ export function ProjectProfitabilityPanel({ projectId }: { projectId: string }) 
           </div>
         )}
       </div>
-      <dl className="mt-5 grid gap-3 grid-cols-2 lg:grid-cols-6">
+      <dl className="mt-5 grid gap-3 grid-cols-2 lg:grid-cols-7">
         {[
-          ["Verified invoice revenue", formatMoney(summary.revenue)],
+          [
+            "Verified invoice revenue",
+            summary.included ? formatMoney(summary.revenue) : "Not verified",
+          ],
           ["Collected incl. tax", formatMoney(summary.paid)],
           ["Unpaid balance", formatMoney(summary.due)],
-          ["Recorded direct costs", formatMoney(summary.directCosts)],
+          [
+            "Recorded direct costs",
+            value.direct_costs.length ? formatMoney(summary.directCosts) : "Not documented",
+          ],
+          [
+            "Revenue less recorded costs",
+            summary.included ? formatMoney(summary.revenue - summary.directCosts) : "Not verified",
+          ],
           ["Gross profit", currency(summary.grossProfit)],
           [
             "Gross margin",
@@ -220,12 +232,13 @@ export function ProjectProfitabilityPanel({ projectId }: { projectId: string }) 
       {!summary.complete && (
         <p className="mt-3 border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
           Profit stays incomplete until invoice versions/receipts and direct costs are reviewed.
-          Unreviewed amounts are not assumed to be zero.
+          Revenue less recorded costs is a provisional remainder, not final profit. Unreviewed
+          amounts are not assumed to be zero.
         </p>
       )}
-      <details className="mt-6 border-t border-border pt-4" open={selectedId ? true : undefined}>
+      <details className="mt-6 border-t border-border pt-4" open>
         <summary className="cursor-pointer font-medium text-sm">
-          Review invoice records ({invoiceList.length})
+          Invoice &amp; receipt sources · Review invoice records ({invoiceList.length})
         </summary>
         <p className="text-xs text-muted-foreground mt-2">
           Include the actual contract/invoice or standalone receipt once. Exclude previews,
@@ -239,30 +252,78 @@ export function ProjectProfitabilityPanel({ projectId }: { projectId: string }) 
                 <th className="p-2">Invoice / receipt</th>
                 <th className="p-2">Date</th>
                 <th className="p-2 text-right">Recorded total</th>
+                <th className="p-2 text-right">Recorded paid</th>
+                <th className="p-2 text-right">Balance</th>
+                <th className="p-2 min-w-[240px]">Source / evidence</th>
                 <th className="p-2">Review</th>
               </tr>
             </thead>
             <tbody>
-              {invoiceList.map((i) => {
-                const checked = currentInvoiceReview(i, value.invoice_reviews[i.id]);
-                const ledger = financialInvoiceLedger(i);
-                return (
-                  <tr key={i.id} className="border-t border-border">
-                    <td className="p-2">{i.file_name ?? "Untitled invoice"}</td>
-                    <td className="p-2 whitespace-nowrap">{invoiceDate(i)}</td>
-                    <td className="p-2 text-right">{formatMoney(ledger.adjustedTotal)}</td>
-                    <td className="p-2">
-                      <button className="underline text-xs" onClick={() => selectInvoice(i)}>
-                        {checked
-                          ? checked.disposition === "include"
-                            ? "Included · " + formatMoney(checked.revenue!)
-                            : "Excluded"
-                          : "Review needed"}
-                      </button>
-                    </td>
-                  </tr>
-                );
-              })}
+              {profitabilityInvoiceEvidence(invoiceList, value).map(
+                ({ invoice: i, ledger, review: checked, savedReview, status }) => {
+                  const receipt = stripePaidReceipt(i);
+                  const extraLinks = receipt
+                    ? [
+                        receipt.receiptUrl ??
+                          "https://dashboard.stripe.com/payments/" + receipt.paymentIntentId,
+                      ]
+                    : [];
+                  return (
+                    <tr key={i.id} className="border-t border-border align-top">
+                      <td className="p-2">
+                        <div>{i.file_name ?? "Untitled invoice"}</div>
+                        <div className="text-xs mt-1 text-muted-foreground">
+                          {[
+                            i.client_name,
+                            i.provider_name,
+                            receipt ? "Stripe receipt" : "Studio invoice",
+                          ]
+                            .filter(Boolean)
+                            .join(" · ")}
+                        </div>
+                        <a
+                          href={"#financial-invoice-" + i.id}
+                          className="inline-block mt-1 text-xs underline"
+                        >
+                          Open invoice record ↗
+                        </a>
+                      </td>
+                      <td className="p-2 whitespace-nowrap">{invoiceDate(i)}</td>
+                      <td className="p-2 text-right whitespace-nowrap">
+                        {formatMoney(ledger.adjustedTotal)}
+                      </td>
+                      <td className="p-2 text-right whitespace-nowrap">
+                        {formatMoney(ledger.netPaid)}
+                      </td>
+                      <td className="p-2 text-right whitespace-nowrap">
+                        {formatMoney(ledger.balanceDue)}
+                      </td>
+                      <td className="p-2">
+                        <EvidenceSource
+                          reference={savedReview?.source}
+                          additionalLinks={extraLinks}
+                        />
+                        {savedReview && !checked && (
+                          <p className="text-xs text-amber-900 mt-1">
+                            Saved review no longer matches invoice.
+                          </p>
+                        )}
+                      </td>
+                      <td className="p-2">
+                        <button className="underline text-xs" onClick={() => selectInvoice(i)}>
+                          {status === "included"
+                            ? "Included · " + formatMoney(checked!.revenue!)
+                            : status === "excluded"
+                              ? "Excluded"
+                              : status === "duplicate-payment"
+                                ? "Duplicate payment"
+                                : "Review needed"}
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                },
+              )}
             </tbody>
           </table>
         </div>
@@ -343,35 +404,47 @@ export function ProjectProfitabilityPanel({ projectId }: { projectId: string }) 
               </tr>
             </thead>
             <tbody>
-              {value.direct_costs.map((c) => (
-                <tr key={c.id} className="border-t border-border">
-                  <td className="p-2 whitespace-nowrap">{c.date}</td>
-                  <td className="p-2">
-                    {c.vendor}
-                    <div className="text-xs text-muted-foreground">{c.category}</div>
-                  </td>
-                  <td className="p-2">{c.reference}</td>
-                  <td className="p-2 text-right">{formatMoney(directCostNet(c))}</td>
-                  <td className="text-right p-2">
-                    <button className="text-xs underline" onClick={() => setEditingCost(c.id)}>
-                      Edit
-                    </button>
-                    {" · "}
-                    <button
-                      className="text-xs underline"
-                      onClick={() => {
-                        editValue({
-                          direct_costs: value.direct_costs.filter((d) => d.id !== c.id),
-                          costs_reviewed_through: null,
-                        });
-                        setEditingCost(null);
-                      }}
-                    >
-                      Remove from review
-                    </button>
-                  </td>
-                </tr>
-              ))}
+              {[...value.direct_costs]
+                .sort(
+                  (a, b) =>
+                    a.category.localeCompare(b.category) ||
+                    b.date.localeCompare(a.date) ||
+                    a.vendor.localeCompare(b.vendor),
+                )
+                .map((c) => (
+                  <tr key={c.id} className="border-t border-border">
+                    <td className="p-2 whitespace-nowrap">{c.date}</td>
+                    <td className="p-2">
+                      {c.vendor}
+                      <div className="text-xs text-muted-foreground">{c.category}</div>
+                    </td>
+                    <td className="p-2">
+                      <EvidenceSource reference={c.reference} />
+                      <div className="text-xs text-muted-foreground break-all mt-1">
+                        Ref: {c.id}
+                      </div>
+                    </td>
+                    <td className="p-2 text-right">{formatMoney(directCostNet(c))}</td>
+                    <td className="text-right p-2">
+                      <button className="text-xs underline" onClick={() => setEditingCost(c.id)}>
+                        Edit
+                      </button>
+                      {" · "}
+                      <button
+                        className="text-xs underline"
+                        onClick={() => {
+                          editValue({
+                            direct_costs: value.direct_costs.filter((d) => d.id !== c.id),
+                            costs_reviewed_through: null,
+                          });
+                          setEditingCost(null);
+                        }}
+                      >
+                        Remove from review
+                      </button>
+                    </td>
+                  </tr>
+                ))}
               {!value.direct_costs.length && (
                 <tr>
                   <td colSpan={5} className="p-3 text-xs text-muted-foreground">

@@ -1069,7 +1069,7 @@ function InvoiceCard({
     }
   };
   return (
-    <section className="border border-border">
+    <section id={"financial-invoice-"+invoice.id} className="border border-border scroll-mt-6">
       <div className="p-6 border-b border-border flex items-start justify-between gap-4">
         <div>
           <div className="eyebrow mb-2">{invoice.invoice_date || "Invoice"}</div>
