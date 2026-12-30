@@ -33,7 +33,7 @@ function render(verified: boolean) {
               disposition: "include",
               revenue: 1000,
               ledgerTotal: 1100,
-              source: "Sent approved invoice",
+              source: "Sent approved invoice https://mail.google.com/mail/u/0/#all/source",
             },
           },
           direct_costs: [
@@ -43,7 +43,7 @@ function render(verified: boolean) {
               category: "Products & materials",
               vendor: "Example",
               amount: 600,
-              reference: "PO1",
+              reference: "PO1 https://mail.google.com/mail/u/0/#all/vendor",
             },
           ],
           costs_reviewed_through: "2026-12-29",
@@ -53,7 +53,10 @@ function render(verified: boolean) {
       : null,
   );
   return renderToStaticMarkup(
-    createElement(QueryClientProvider, {client, children:createElement(ProjectProfitabilityPanel,{projectId:"project1"})}),
+    createElement(QueryClientProvider, {
+      client,
+      children: createElement(ProjectProfitabilityPanel, { projectId: "project1" }),
+    }),
   );
 }
 describe("project financials profitability panel", () => {
@@ -68,5 +71,9 @@ describe("project financials profitability panel", () => {
     expect(html).toContain("$400.00");
     expect(html).toContain("40.0%");
     expect(html).toContain("Costs reconciled through 2026-12-29");
+    expect(html).toContain("Sent approved invoice");
+    expect(html).toContain('href="https://mail.google.com/mail/u/0/#all/source"');
+    expect(html).toContain('href="https://mail.google.com/mail/u/0/#all/vendor"');
+    expect(html).toContain('href="#financial-invoice-invoice1"');
   });
 });
