@@ -5,7 +5,16 @@ import type { FinancialInvoice, Project } from "@/lib/db";
 import type { ProjectProfitability } from "@/lib/projectProfitability";
 import { invoiceDate } from "@/lib/projectProfitability";
 import { buildAnnualReporting, type ReportingEntry } from "@/lib/annualFinancialReporting";
-import { listAnnualFinancialReporting, saveAnnualLabor } from "@/lib/annualFinancialReportingDb";
+import {
+  listAnnualFinancialReporting,
+  listAnnualCostClassifications,
+  saveAnnualLabor,
+} from "@/lib/annualFinancialReportingDb";
+import {
+  COST_BUCKETS,
+  COST_BUCKET_LABELS,
+  summarizeClassifiedCosts,
+} from "@/lib/financialCostClassification";
 import { parseQuotedLineTotal, formatMoney } from "@/lib/money";
 import { EvidenceSource, ProfitabilityEvidence } from "./ProfitabilityEvidence";
 
@@ -18,6 +27,105 @@ function Stat({ label, value, note }: { label: string; value: number | null; not
       </div>
       {note && <p className="mt-1 text-xs text-muted-foreground">{note}</p>}
     </div>
+  );
+}
+
+type CostSummary = ReturnType<typeof summarizeClassifiedCosts>;
+function ExpenseBuckets({
+  summary,
+  heading,
+  total,
+}: {
+  summary: CostSummary | null;
+  heading: string;
+  total: number;
+}) {
+  return (
+    <div className="mt-4">
+      <div className="flex flex-wrap justify-between gap-2 items-baseline mb-2">
+        <h3 className="font-medium">{heading}</h3>
+        <span className="text-xs text-muted-foreground">
+          Total documented direct expenses: {formatMoney(total)}
+        </span>
+      </div>
+      <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
+        {COST_BUCKETS.map((bucket) => (
+          <Stat
+            key={bucket}
+            label={COST_BUCKET_LABELS[bucket]}
+            value={summary ? summary.buckets[bucket] : null}
+          />
+        ))}
+      </div>
+      <p className="text-xs mt-2 text-muted-foreground">
+        Categories allocate already-recorded expenses and credits; they are not additional cost.
+        {summary
+          ? " " +
+            summary.unclassifiedCount +
+            " source line(s) have some amount in Other / unclassified."
+          : " Category evidence is unavailable."}
+        Missing vendor costs remain unverified, not zero.
+      </p>
+      {summary && (summary.issues.length > 0 || Math.abs(summary.netTotal - total) > 0.005) && (
+        <p role="status" className="mt-2 text-xs text-amber-900">
+          {summary.issues.length} invalid classification(s) are held in Other / unclassified.
+          {Math.abs(summary.netTotal - total) > 0.005 &&
+            " Expense category totals need reconciliation to the source ledger."}
+        </p>
+      )}
+    </div>
+  );
+}
+
+function ClassifiedExpenseEvidence({ summary }: { summary: CostSummary }) {
+  return (
+    <details className="mt-3 border border-border p-3 bg-background">
+      <summary className="cursor-pointer text-sm font-medium">
+        Show furniture / materials and other cost allocations by source
+      </summary>
+      <div className="mt-2 overflow-x-auto">
+        <table className="w-full text-sm">
+          <thead className="text-left text-xs text-muted-foreground">
+            <tr>
+              <th className="p-2">Expense source</th>
+              <th className="p-2">Breakdown</th>
+              <th className="p-2">Classification evidence</th>
+            </tr>
+          </thead>
+          <tbody>
+            {summary.lines.map((line, index) => (
+              <tr className="border-t border-border align-top" key={line.cost.id + ":" + index}>
+                <td className="p-2">
+                  <p className="font-medium">{line.cost.vendor}</p>
+                  <p className="text-xs">
+                    {line.cost.date} · {line.cost.id}
+                  </p>
+                  <EvidenceSource reference={line.cost.reference} />
+                </td>
+                <td className="p-2 text-xs space-y-1">
+                  {line.allocations.map(({ bucket, amount }) => (
+                    <p key={bucket}>
+                      {COST_BUCKET_LABELS[bucket]}:{" "}
+                      <span className="font-medium">{formatMoney(amount)}</span>
+                    </p>
+                  ))}
+                </td>
+                <td className="p-2 text-xs">
+                  {line.source && <EvidenceSource reference={line.source} />}
+                  {line.status === "source-category" && (
+                    <p className="text-muted-foreground">Existing verified expense category.</p>
+                  )}
+                  {line.status === "unclassified" && (
+                    <p className="text-amber-900">Exact product category not verified.</p>
+                  )}
+                  {line.issue && <p className="text-amber-900">{line.issue}</p>}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </details>
   );
 }
 
@@ -125,6 +233,14 @@ export function AnnualFinancialReporting({
     queryKey: ["annualFinancialReporting", year],
     queryFn: () => listAnnualFinancialReporting(year),
   });
+  const {
+    data: classifications = [],
+    isPending: classificationsPending,
+    isError: classificationsError,
+  } = useQuery({
+    queryKey: ["annualFinancialCostClassifications", year],
+    queryFn: () => listAnnualCostClassifications(year),
+  });
   const years = useMemo(
     () =>
       [
@@ -146,6 +262,27 @@ export function AnnualFinancialReporting({
     [year, projects, invoices, reviews, entries],
   );
   const ready = !baseUnavailable && !isPending && !isError;
+  const classified = !classificationsPending && !classificationsError;
+  const companyCosts = useMemo(
+    () =>
+      summarizeClassifiedCosts(
+        year,
+        report.rows.flatMap((row) => row.state.direct_costs),
+        classifications,
+      ),
+    [year, report.rows, classifications],
+  );
+  const costsByGroup = useMemo(
+    () =>
+      new Map(
+        report.rows.map((row) => [
+          row.key,
+          summarizeClassifiedCosts(year, row.state.direct_costs, classifications),
+        ]),
+      ),
+    [year, report.rows, classifications],
+  );
+
   const term = search.trim().toLowerCase();
   const rows = report.rows.filter(
     (row) =>
@@ -232,6 +369,18 @@ export function AnnualFinancialReporting({
               note="Before company labor and overhead; not final gross profit."
             />
           </div>
+          <ExpenseBuckets
+            heading="Project direct expense categories"
+            summary={classified ? companyCosts : null}
+            total={report.totals.costs}
+          />
+          {classificationsError && (
+            <p role="status" className="text-xs text-amber-900 mt-1">
+              Cost classifications could not be loaded. Original documented expense totals remain
+              available.
+            </p>
+          )}
+
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4 mt-3">
             <Stat
               label="Company labor / payroll"
@@ -375,7 +524,9 @@ export function AnnualFinancialReporting({
                   <th className="p-3">Project reporting group</th>
                   <th className="p-3 text-right">Reviewed revenue (pre-tax)</th>
                   <th className="p-3 text-right">Historical mapped cash (gross)</th>
-                  <th className="p-3 text-right">Direct expenses</th>
+                  <th className="p-3 text-right">Furniture &amp; furnishings</th>
+                  <th className="p-3 text-right">Construction materials &amp; fixtures</th>
+                  <th className="p-3 text-right">Direct expenses (total)</th>
                   <th className="p-3 text-right">Provisional remainder</th>
                   <th className="p-3">Review status</th>
                 </tr>
@@ -385,6 +536,7 @@ export function AnnualFinancialReporting({
                   <GroupRows
                     key={row.key}
                     row={row}
+                    costSummary={classified ? (costsByGroup.get(row.key) ?? null) : null}
                     open={open.includes(row.key)}
                     onToggle={() =>
                       setOpen((current) =>
@@ -398,7 +550,7 @@ export function AnnualFinancialReporting({
                 ))}
                 {!rows.length && (
                   <tr>
-                    <td colSpan={6} className="p-6 text-center text-muted-foreground">
+                    <td colSpan={8} className="p-6 text-center text-muted-foreground">
                       No documented project activity matches.
                     </td>
                   </tr>
@@ -452,11 +604,13 @@ export function AnnualFinancialReporting({
 type ReportingRow = ReturnType<typeof buildAnnualReporting>["rows"][number];
 function GroupRows({
   row,
+  costSummary,
   open,
   onToggle,
   inRange,
 }: {
   row: ReportingRow;
+  costSummary: CostSummary | null;
   open: boolean;
   onToggle: () => void;
   inRange: (date: string) => boolean;
@@ -487,6 +641,16 @@ function GroupRows({
           {row.receipts.length ? formatMoney(row.mappedReceipts) : "—"}
         </td>
         <td className="p-3 text-right whitespace-nowrap">
+          {costSummary && row.state.direct_costs.length
+            ? formatMoney(costSummary.buckets.furniture)
+            : "—"}
+        </td>
+        <td className="p-3 text-right whitespace-nowrap">
+          {costSummary && row.state.direct_costs.length
+            ? formatMoney(costSummary.buckets.construction_materials)
+            : "—"}
+        </td>
+        <td className="p-3 text-right whitespace-nowrap">
           {row.state.direct_costs.length ? formatMoney(row.directCosts) : "Not documented"}
         </td>
         <td className="p-3 text-right whitespace-nowrap">
@@ -504,7 +668,7 @@ function GroupRows({
       </tr>
       {open && (
         <tr className="border-b border-border bg-bone/20">
-          <td colSpan={6} className="p-4 space-y-4">
+          <td colSpan={8} className="p-4 space-y-4">
             {!!row.projects.length && (
               <div className="flex flex-wrap gap-2">
                 {row.projects.map((project) => (
@@ -605,6 +769,14 @@ function GroupRows({
                   </table>
                 </div>
               </div>
+            )}
+            <ExpenseBuckets
+              heading="Direct expense categories for this project group"
+              summary={costSummary}
+              total={row.directCosts}
+            />
+            {costSummary && costSummary.lines.length > 0 && (
+              <ClassifiedExpenseEvidence summary={costSummary} />
             )}
             <div>
               <h4 className="font-medium mb-2">Reviewed invoice and documented expense sources</h4>

@@ -430,6 +430,12 @@ export type Database = {
           },
         ]
       }
+      financial_cost_classifications: {
+        Row: { report_year: number; cost_id: string; bucket: string; source: string; details: Json; created_at: string; updated_at: string }
+        Insert: { report_year: number; cost_id: string; bucket: string; source: string; details?: Json; created_at?: string; updated_at?: string }
+        Update: { bucket?: string; source?: string; details?: Json; updated_at?: string }
+        Relationships: []
+      }
       financial_reporting_entries: {
         Row: { report_year: number; entry_key: string; entry_type: string; project_id: string | null; report_group: string | null; amount: number | null; source: string; details: Json; created_at: string; updated_at: string }
         Insert: { report_year: number; entry_key: string; entry_type: string; project_id?: string | null; report_group?: string | null; amount?: number | null; source: string; details?: Json; created_at?: string; updated_at?: string }

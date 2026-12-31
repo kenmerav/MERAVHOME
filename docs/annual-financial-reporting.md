@@ -16,3 +16,7 @@ One row per verified source, keyed by (report_year, entry_key). No client/contra
 - flag: unresolved issue; never auto-included as income or expense.
 
 Never assume an invoice or vendor bill not found is zero. Net profit is withheld until every group and company expense category is complete. No time tracking or project-level payroll allocation is required.
+
+## Expense category split
+
+`financial_cost_classifications` contains separate source-backed allocations keyed by report year and stable existing cost ID. Furniture & furnishings and construction materials & fixtures are shown independently, alongside outsourced design, freight/receiving/installation, payment processing and other/unclassified. Existing explicit logistics, payment processing, and outsourced-design categories map directly; ambiguous merchandise is never guessed from a supplier name. A mixed invoice may have details.allocations containing signed net amounts by allowed bucket; the allocation must exactly equal the original documented net source amount in cents. Invalid/incomplete splits are flagged and held entirely in other/unclassified. The sum of classified expenses always equals the original documented direct expenses. Credits reduce the appropriate bucket if verified. Company-wide internal payroll remains overhead, not allocated across projects.

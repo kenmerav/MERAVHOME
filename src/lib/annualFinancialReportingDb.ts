@@ -60,3 +60,21 @@ export async function saveAnnualLabor(
     throw new Error("Labor may have changed elsewhere. Reload the report before retrying.");
   return data as unknown as ReportingEntry;
 }
+
+// Source-backed classification only; amount remains on the original cost.
+export async function listAnnualCostClassifications(year: number) {
+  const results: import("./financialCostClassification").CostClassification[] = [];
+  for (let from = 0; ; from += 500) {
+    const { data, error } = await supabase
+      .from("financial_cost_classifications")
+      .select("*")
+      .eq("report_year", year)
+      .order("cost_id")
+      .range(from, from + 499);
+    if (error) throw new Error("Annual cost classifications could not be loaded.");
+    results.push(
+      ...((data ?? []) as unknown as import("./financialCostClassification").CostClassification[]),
+    );
+    if ((data ?? []).length < 500) return results;
+  }
+}
