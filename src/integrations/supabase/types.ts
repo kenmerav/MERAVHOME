@@ -430,6 +430,12 @@ export type Database = {
           },
         ]
       }
+      financial_reporting_entries: {
+        Row: { report_year: number; entry_key: string; entry_type: string; project_id: string | null; report_group: string | null; amount: number | null; source: string; details: Json; created_at: string; updated_at: string }
+        Insert: { report_year: number; entry_key: string; entry_type: string; project_id?: string | null; report_group?: string | null; amount?: number | null; source: string; details?: Json; created_at?: string; updated_at?: string }
+        Update: { entry_type?: string; project_id?: string | null; report_group?: string | null; amount?: number | null; source?: string; details?: Json; updated_at?: string }
+        Relationships: [{ foreignKeyName: "financial_reporting_entries_project_id_fkey"; columns: ["project_id"]; isOneToOne: false; referencedRelation: "projects"; referencedColumns: ["id"] }]
+      }
       project_profitability: {
         Row: { project_id: string; invoice_reviews: Json; direct_costs: Json; costs_reviewed_through: string | null; revision: number; updated_at: string }
         Insert: { project_id: string; invoice_reviews?: Json; direct_costs?: Json; costs_reviewed_through?: string | null; revision?: number; updated_at?: string }

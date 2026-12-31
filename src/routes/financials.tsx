@@ -11,6 +11,7 @@ import { calculateProjectProfitability, invoiceDate } from "@/lib/projectProfita
 import { listProfitability, listProfitabilityInvoices } from "@/lib/projectProfitabilityDb";
 import { UnassignedPaidReceipts } from "@/components/UnassignedPaidReceipts";
 import { ProfitabilityEvidence } from "@/components/ProfitabilityEvidence";
+import { AnnualFinancialReporting } from "@/components/AnnualFinancialReporting";
 
 export const Route = createFileRoute("/financials")({
   head: () => ({ meta: [{ title: "Financials — MERAV Studio" }] }),
@@ -225,6 +226,22 @@ function FinancialsOverviewPage() {
                 : "Loading reconciliation data…"}
             </p>
           )}
+        </div>
+
+        <AnnualFinancialReporting
+          projects={projects}
+          invoices={invoices}
+          reviews={reviews}
+          baseUnavailable={unavailable}
+        />
+
+        <div className="mb-4">
+          <div className="eyebrow">Original Studio source records</div>
+          <h2 className="font-display text-3xl mt-1">Project ledger</h2>
+          <p className="text-xs text-muted-foreground mt-2">
+            The source-level view below is not changed by annual reporting mappings, grouped
+            projects or company-wide overhead.
+          </p>
         </div>
 
         <div className="mb-8 grid gap-4 lg:grid-cols-[260px_1fr]">
